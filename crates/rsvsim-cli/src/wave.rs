@@ -870,6 +870,7 @@ pub fn plot(g: Global, o: PlotOpts) -> CmdResult {
                 .to_string(),
             sig,
             style: *style,
+            with: Vec::new(),
         })
         .collect();
     let opts = plot::Options {

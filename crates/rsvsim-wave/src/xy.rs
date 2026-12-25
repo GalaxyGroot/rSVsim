@@ -83,6 +83,15 @@ fn unit_of(kind: &str) -> &'static str {
 
 /// `1.5k`, `251.2 kHz`, `3.7 mA`: SI prefixes, 4 significant digits.
 pub fn si(v: f64, unit: &str) -> String {
+    si_digits(v, unit, 4)
+}
+
+/// Like [`si`], with 6 digits.
+pub fn si6(v: f64, unit: &str) -> String {
+    si_digits(v, unit, 6)
+}
+
+fn si_digits(v: f64, unit: &str, digits: i32) -> String {
     if !v.is_finite() {
         return format!("{v} {unit}").trim().to_string();
     }
@@ -103,11 +112,10 @@ pub fn si(v: f64, unit: &str) -> String {
     .find(|(s, _)| a >= *s * 0.9995)
     .unwrap_or((1.0, ""));
     let n = if a == 0.0 { 0.0 } else { v / scale };
-    // 4 significant digits
     let decimals = if n == 0.0 {
         0
     } else {
-        (3 - n.abs().log10().floor() as i32).clamp(0, 6) as usize
+        (digits - 1 - n.abs().log10().floor() as i32).clamp(0, 8) as usize
     };
     let mut t = format!("{n:.decimals$}");
     if t.contains('.') {

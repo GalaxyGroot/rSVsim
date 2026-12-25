@@ -1,6 +1,6 @@
 # rSVsim release builds (P6). Pushing a tag `vX.Y.Z` builds `rsvsim` and the
 # `rsvsim-vision` window for each platform, packs them with README, LICENSE and THIRD_PARTY.md, and attaches the
-# archives (and their SHA-256 sums) to a GitHub release for that tag.
+# archives to a GitHub release for that tag.
 # Icons (indigo, assets/icons/): on macOS the window is `rsvsim-vision.app`
 # (scripts/macos_app.sh); on Windows build.rs puts them in both `.exe`s.
 # "Run workflow" by hand builds the same archives as artifacts, without a
@@ -101,15 +101,11 @@ jobs:
             tar czf "$name.tar.gz" "$name"
             file="$name.tar.gz"
           fi
-          if command -v sha256sum > /dev/null; then sha256sum "$file" > "$file.sha256"
-          else shasum -a 256 "$file" > "$file.sha256"; fi
           echo "file=$file" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
           name: rSVsim-${{ matrix.system }}
-          path: |
-            dist/${{ steps.pack.outputs.file }}
-            dist/${{ steps.pack.outputs.file }}.sha256
+          path: dist/${{ steps.pack.outputs.file }}
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')

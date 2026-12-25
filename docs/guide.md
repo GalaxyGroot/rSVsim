@@ -8,7 +8,7 @@ Linux and macOS through one command-line tool, `rsvsim`, and test HDL modules fr
 No make or Perl is needed: rsvsim runs `verilator_bin` and your C++ compiler itself. With
 `--backend docker`, only Docker is needed.
 
-**Status: 0.1.1, tested on macOS.** Linux and Windows (MinGW-w64) run the same tests in CI
+**Status: 0.1.2, tested on macOS.** Linux and Windows (MinGW-w64) run the same tests in CI
 (`.github/workflows/ci.yml`).
 
 ## Install
@@ -150,12 +150,21 @@ they are at the top of the window. Help and About open as windows of their own; 
 - a signal tree with a search box (double-click a signal or scope to add it);
 - digital lanes (x red, z amber), buses with values, analog curves; right-click a name for
   hex/dec/bin/analog, colour, order and groups;
+- analog signals share the window's height, each with a value axis. Drag a signal's name onto
+  another to merge them: curves of the same unit share an axis, another unit gets its own.
+  "Merge" and "Split" in the toolbar do it for all. Digital signals keep rows of their own;
+- drag the edge between two rows to change their height; double-click it for equal heights;
+- "+ Window" adds a window (up to 16), or drag a name to the right edge. Windows have equal
+  size, in two columns, and show the same time range; drag names between them; the cross closes one;
+- `Auto | Analog | Digital` in the toolbar: Auto draws voltages, currents and other real values
+  as panels and logic as digital lanes; Analog draws everything as curves; Digital keeps
+  compact rows;
 - drag across the waves to zoom to that range (as in GTKWave), `B` to zoom back; Ctrl/Cmd +
   wheel or pinch to zoom; middle-drag, Alt+drag or Shift+wheel to pan; `F` to fit;
 - click = cursor A, Shift+click = cursor B (they snap to edges); right-click the waves for a
   menu (cursor A/B here, zoom here, fit, zoom back, the lane's format/colour/order, export); the status bar shows
   Δt and 1/Δt, the name column the values at A; `N`/`P` jump to the next/previous edge;
-- "Save session" writes `FILE.vision.toml` (lanes, styles, window, cursors), loaded
+- "Save session" writes `FILE.vision.toml` (lanes, panels, styles, window, cursors), loaded
   automatically next time.
 
 The "Analysis" button opens a side panel:

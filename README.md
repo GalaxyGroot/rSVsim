@@ -60,7 +60,7 @@ Something missing? `rsvsim doctor` tells you what, and how to fix it.
 | `rsvsim test-sv` | all testbenches in parallel, with JUnit reports for CI |
 | `rsvsim cov` | a coverage summary |
 | `rsvsim debug` | breakpoints, stepping, and even stepping back |
-| `rsvsim vision` | a waveform window: zoom, cursors, search, compare two runs |
+| `rsvsim vision` | a waveform window: digital and analog plots, merge, zoom, cursors, compare two runs |
 | `rsvsim plot` | waveforms as PNG, SVG, PDF or HTML |
 | `rsvsim spice` | run ngspice circuits and plot the results |
 

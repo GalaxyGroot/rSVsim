@@ -34,6 +34,13 @@ pub enum Cmd {
     ZoomCursors,
     ZoomBack,
     LogX,
+    PlotsAuto,
+    PlotsAnalog,
+    PlotsDigital,
+    Merge,
+    Split,
+    NewWindow,
+    CloseWindow,
     Analysis,
     AnalysisPopped,
     BLanes,
@@ -143,6 +150,11 @@ pub fn plan(kind: Kind) -> Vec<Menu> {
     ];
     if kind == Kind::Sweep {
         view.push(Entry::Sep);
+        view.push(item(Cmd::Merge, "Merge signals", None));
+        view.push(item(Cmd::Split, "Split merged signals", None));
+        view.push(item(Cmd::NewWindow, "New window", None));
+        view.push(item(Cmd::CloseWindow, "Close the framed window", None));
+        view.push(Entry::Sep);
         view.push(check(Cmd::LogX, "Log x"));
     } else {
         view.push(item(
@@ -150,6 +162,15 @@ pub fn plan(kind: Kind) -> Vec<Menu> {
             "Zoom to cursors",
             Some(Key::Char('z')),
         ));
+        view.push(Entry::Sep);
+        view.push(check(Cmd::PlotsAuto, "Plots: auto"));
+        view.push(check(Cmd::PlotsAnalog, "Plots: analog"));
+        view.push(check(Cmd::PlotsDigital, "Plots: digital"));
+        view.push(Entry::Sep);
+        view.push(item(Cmd::Merge, "Merge analog signals", None));
+        view.push(item(Cmd::Split, "Split analog signals", None));
+        view.push(item(Cmd::NewWindow, "New window", None));
+        view.push(item(Cmd::CloseWindow, "Close the framed window", None));
         view.push(Entry::Sep);
         view.push(check(Cmd::Analysis, "Analysis panel"));
         view.push(check(Cmd::AnalysisPopped, "Analysis in its own window"));

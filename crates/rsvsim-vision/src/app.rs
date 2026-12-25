@@ -13,10 +13,13 @@ use rsvsim_wave::{
     Sig, Val, Zs,
     analysis::Level,
     format_time, parse_time,
-    plot::{Style, axis_unit, radix_text, segments, short_num, tick_step},
+    plot::{self, Style, axis_unit, radix_text, segments, tick_step},
 };
 
-use crate::model::{Model, PALETTE_LEN, Scope, contains_ci, session_path};
+use crate::model::{
+    Model, PALETTE_LEN, Plots, Scope, Units, contains_ci, session_path,
+    tick_text, y_axis,
+};
 use crate::theme::p;
 
 fn level_color(l: Level) -> Color32 {
@@ -31,7 +34,13 @@ fn level_color(l: Level) -> Color32 {
 const NAME_W: f32 = 230.0;
 const RULER_H: f32 = 26.0;
 const ROW_H: f32 = 26.0;
+/// Analog panels share the height the other rows leave, but are at least
+/// this high (then the window scrolls).
 const ANALOG_H: f32 = 90.0;
+/// The values left of an analog panel.
+const AXIS_W: f32 = 58.0;
+/// A name in a panel with several signals.
+const NAME_H: f32 = 18.0;
 const GROUP_H: f32 = 20.0;
 
 /// Things the command line asks for.
@@ -149,7 +158,8 @@ pub struct App {
     pub m: Model,
     filter: String,
     collapsed: HashSet<String>,
-    scroll: f32,
+    /// Of each window.
+    scroll: [f32; Model::MAX_WINDOWS],
     status: String,
     /// Screenshots (`--screenshot`, File ▸ Save screenshot).
     pub shot: Shot,
@@ -174,8 +184,64 @@ pub struct App {
     drag_zoom: Option<f64>,
     /// Where the waves were right-clicked: time and the lane there.
     menu_at: Option<(Zs, Option<usize>)>,
+    /// A signal being dragged from the tree or a lane's name.
+    drag: Option<Dragged>,
     /// For the window itself, sent with the next frame (title, close).
     to_window: Vec<egui::ViewportCommand>,
+}
+
+struct Dragged {
+    name: String,
+    /// Its lane; none when it comes from the tree.
+    lane: Option<usize>,
+    /// It can share a panel.
+    analog: bool,
+}
+
+/// Where a dragged signal would go.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Drop {
+    /// Into the panel of this lane.
+    Merge(usize),
+    /// Before or after (true) the row of this lane, or at the end of a
+    /// window; one more than there are is a new window.
+    Place(Option<(usize, bool)>, usize),
+}
+
+/// A drawn row, for clicks and drops.
+struct Drawn {
+    rect: Rect,
+    lanes: Vec<usize>,
+    /// The scale of each lane, for an analog panel.
+    scales: Vec<Scale>,
+    /// The compared file's row.
+    b: bool,
+    window: usize,
+}
+
+/// How a curve's values map to the screen.
+#[derive(Clone, Copy)]
+struct Scale {
+    lo: f64,
+    hi: f64,
+    top: f32,
+    bot: f32,
+}
+
+impl Scale {
+    fn y(&self, v: f64) -> f32 {
+        self.bot
+            - ((v - self.lo) / (self.hi - self.lo)) as f32
+                * (self.bot - self.top)
+    }
+}
+
+/// A curve of an analog panel.
+struct Curve<'a> {
+    sig: &'a Sig,
+    unit: &'static str,
+    color: Color32,
+    width: f32,
 }
 
 /// What the Analysis panel's fields hold.
@@ -196,12 +262,39 @@ struct AnalysisUi {
     log_level: Level,
 }
 
+/// A time to read: exact, but rounded when it is only whole in zs (a sample
+/// time of an analog simulation).
 fn time_text(t: Zs) -> String {
-    format_time(t)
+    let s = format_time(t);
+    if !s.ends_with(" zs") || t < 1_000_000 {
+        return s;
+    }
+    rsvsim_wave::xy::si6(t as f64 * 1e-21, "s")
 }
 
 fn color(i: usize) -> Color32 {
     p().lanes[i % PALETTE_LEN]
+}
+
+/// The colour of an analog lane: the Classic theme draws every digital lane
+/// green, but curves in one panel must differ.
+fn curve_color(i: usize) -> Color32 {
+    let p = p();
+    if p.lanes[0] == p.lanes[1] {
+        p.curves[i % p.curves.len()]
+    } else {
+        color(i)
+    }
+}
+
+/// `text`, its start cut off when it is longer than `n` characters.
+fn clip_start(text: &str, n: usize) -> String {
+    let len = text.chars().count();
+    if len <= n {
+        return text.to_string();
+    }
+    let tail: String = text.chars().skip(len + 1 - n.max(1)).collect();
+    format!("…{tail}")
 }
 
 impl App {
@@ -230,7 +323,7 @@ impl App {
             m,
             filter: String::new(),
             collapsed: HashSet::new(),
-            scroll: 0.0,
+            scroll: [0.0; Model::MAX_WINDOWS],
             status: start.messages.join("; "),
             shot: Shot {
                 quit: start.screenshot.is_some(),
@@ -267,6 +360,7 @@ impl App {
             history: crate::model::History::new(view),
             drag_zoom: None,
             menu_at: None,
+            drag: None,
             to_window: Vec::new(),
         }
     }
@@ -414,9 +508,16 @@ impl App {
             }
             Cmd::ZoomIn => self.m.view.zoom(0.5, mid, end),
             Cmd::ZoomOut => self.m.view.zoom(2.0, mid, end),
-            Cmd::Fit => self.m.view = crate::model::View::fit(end),
+            Cmd::Fit => self.m.view = self.m.fit(),
             Cmd::ZoomCursors => self.zoom_to_cursors(),
             Cmd::ZoomBack => self.zoom_back(),
+            Cmd::PlotsAuto => self.m.plots = Plots::Auto,
+            Cmd::PlotsAnalog => self.m.plots = Plots::Analog,
+            Cmd::PlotsDigital => self.m.plots = Plots::Digital,
+            Cmd::Merge => self.m.merge_all(true),
+            Cmd::Split => self.m.merge_all(false),
+            Cmd::NewWindow => self.m.add_window(),
+            Cmd::CloseWindow => self.m.close_window(self.m.active),
             Cmd::Analysis => self.ui.show = !self.ui.show,
             Cmd::AnalysisPopped => self.analysis_popped = !self.analysis_popped,
             Cmd::BLanes => self.ui.show_b = !self.ui.show_b,
@@ -437,6 +538,9 @@ impl App {
     fn checked(&self, c: crate::native_menu::Cmd) -> bool {
         use crate::native_menu::Cmd;
         match c {
+            Cmd::PlotsAuto => self.m.plots == Plots::Auto,
+            Cmd::PlotsAnalog => self.m.plots == Plots::Analog,
+            Cmd::PlotsDigital => self.m.plots == Plots::Digital,
             Cmd::Analysis => self.ui.show,
             Cmd::AnalysisPopped => self.analysis_popped,
             Cmd::BLanes => self.ui.show_b,
@@ -460,6 +564,9 @@ impl App {
             }
             Cmd::Open | Cmd::SaveSession | Cmd::LoadSession => !live,
             Cmd::AnalysisPopped => self.ui.show,
+            Cmd::NewWindow => self.m.windows < Model::MAX_WINDOWS,
+            Cmd::CloseWindow => self.m.windows > 1,
+            Cmd::Merge | Cmd::Split => self.analog_lanes() > 1,
             Cmd::BLanes => self.m.compare.is_some(),
             Cmd::ZoomBack => self.history.can_go_back(),
             _ => self.live.as_ref().is_none_or(|lv| lv.enabled(c)),
@@ -624,7 +731,7 @@ impl App {
                 .add(egui::Button::new("Fit").shortcut_text("F"))
                 .clicked()
             {
-                self.m.view = crate::model::View::fit(end);
+                self.m.view = self.m.fit();
                 ui.close();
             }
             if ui
@@ -642,6 +749,53 @@ impl App {
                 .clicked()
             {
                 self.zoom_back();
+                ui.close();
+            }
+            ui.separator();
+            ui.menu_button("Plots", |ui| {
+                for (plots, label, hint) in Plots::ALL {
+                    if ui
+                        .radio_value(&mut self.m.plots, plots, label)
+                        .on_hover_text(hint)
+                        .clicked()
+                    {
+                        ui.close();
+                    }
+                }
+            });
+            let several = self.analog_lanes() > 1;
+            if ui
+                .add_enabled(several, egui::Button::new("Merge analog signals"))
+                .clicked()
+            {
+                self.m.merge_all(true);
+                ui.close();
+            }
+            if ui
+                .add_enabled(several, egui::Button::new("Split analog signals"))
+                .clicked()
+            {
+                self.m.merge_all(false);
+                ui.close();
+            }
+            if ui
+                .add_enabled(
+                    self.m.windows < Model::MAX_WINDOWS,
+                    egui::Button::new("New window"),
+                )
+                .clicked()
+            {
+                self.m.add_window();
+                ui.close();
+            }
+            if ui
+                .add_enabled(
+                    self.m.windows > 1,
+                    egui::Button::new("Close the framed window"),
+                )
+                .clicked()
+            {
+                self.m.close_window(self.m.active);
                 ui.close();
             }
             ui.separator();
@@ -1096,7 +1250,7 @@ impl App {
             .add(egui::Button::new("Fit").shortcut_text("F"))
             .clicked()
         {
-            self.m.view = crate::model::View::fit(end);
+            self.m.view = self.m.fit();
             ui.close();
         }
         if ui
@@ -1166,7 +1320,7 @@ impl App {
                 self.m.view.zoom(2.0, mid, end);
             }
             if ui.button("Fit").on_hover_text("Whole trace (F)").clicked() {
-                self.m.view = crate::model::View::fit(end);
+                self.m.view = self.m.fit();
             }
             if ui
                 .button("A↔B")
@@ -1174,6 +1328,42 @@ impl App {
                 .clicked()
             {
                 self.zoom_to_cursors();
+            }
+            ui.separator();
+            for (plots, label, hint) in Plots::ALL {
+                ui.selectable_value(&mut self.m.plots, plots, label)
+                    .on_hover_text(hint);
+            }
+            ui.separator();
+            let several = self.analog_lanes() > 1;
+            if ui
+                .add_enabled(several, egui::Button::new("Merge"))
+                .on_hover_text(
+                    "All analog signals in one panel (or drag one signal \
+                     onto another)",
+                )
+                .clicked()
+            {
+                self.m.merge_all(true);
+            }
+            if ui
+                .add_enabled(several, egui::Button::new("Split"))
+                .on_hover_text("Each analog signal in its own panel")
+                .clicked()
+            {
+                self.m.merge_all(false);
+            }
+            if ui
+                .add_enabled(
+                    self.m.windows < Model::MAX_WINDOWS,
+                    egui::Button::new("+ Window"),
+                )
+                .on_hover_text(
+                    "Another window beside these; drag signals between them",
+                )
+                .clicked()
+            {
+                self.m.add_window();
             }
             ui.separator();
             ui.toggle_value(&mut self.ui.show, "Analysis")
@@ -1190,7 +1380,7 @@ impl App {
         });
         ui.label(
             egui::RichText::new(
-                "double-click adds a signal; right-click for more",
+                "double-click or drag adds a signal; right-click for more",
             )
             .color(p().dim),
         );
@@ -1246,6 +1436,14 @@ impl App {
                         self.m.lanes.iter().position(|l| l.name == name);
                     self.tree_sel = Some(name);
                 }
+                TreeAct::Drag(name) => {
+                    let analog = self.m.analog_signal(&name);
+                    self.drag = Some(Dragged {
+                        name,
+                        lane: None,
+                        analog,
+                    });
+                }
                 TreeAct::Copy(name) => {
                     ui.ctx().copy_text(name.clone());
                     self.status = format!("copied {name}");
@@ -1289,7 +1487,7 @@ impl App {
                 self.m.view.zoom(2.0, mid, end);
             }
             if i.key_pressed(Key::F) {
-                self.m.view = crate::model::View::fit(end);
+                self.m.view = self.m.fit();
             }
             if i.key_pressed(Key::ArrowLeft) {
                 self.m.view.pan(-0.2, end);
@@ -1351,12 +1549,20 @@ impl App {
         });
     }
 
-    /// The rows to draw: group headers and visible lanes, with heights.
-    fn rows(&self) -> Vec<Row> {
+    /// How many of the lanes can share a panel.
+    fn analog_lanes(&self) -> usize {
+        (0..self.m.lanes.len())
+            .filter(|i| self.m.can_merge(*i))
+            .count()
+    }
+
+    /// The rows of a window: group headers and visible
+    /// lanes.
+    fn rows(&self, window: usize) -> Vec<Row> {
         let mut rows = Vec::new();
         let mut current: Option<&str> = None;
-        for (i, l) in self.m.lanes.iter().enumerate() {
-            let g = l.group.as_deref();
+        for block in self.m.blocks(window) {
+            let g = self.m.lanes[block[0]].group.as_deref();
             if g != current {
                 if let Some(name) = g {
                     rows.push(Row::Group(name.to_string()));
@@ -1366,27 +1572,116 @@ impl App {
             if g.is_some_and(|g| self.collapsed.contains(g)) {
                 continue;
             }
-            rows.push(Row::Lane(i));
-            if self.ui.show_b
-                && self
-                    .m
-                    .compare
-                    .as_ref()
-                    .is_some_and(|c| c.sigs.contains_key(&l.name))
-            {
-                rows.push(Row::B(i));
-            }
+            let b: Vec<usize> = block
+                .iter()
+                .copied()
+                .filter(|i| {
+                    self.ui.show_b
+                        && self.m.compare.as_ref().is_some_and(|c| {
+                            c.sigs.contains_key(&self.m.lanes[*i].name)
+                        })
+                })
+                .collect();
+            rows.push(Row::Lanes(block));
+            rows.extend(b.into_iter().map(Row::B));
         }
         rows
     }
 
-    fn row_h(&self, r: &Row) -> f32 {
+    /// Whether a row is an analog panel.
+    fn is_panel(&self, r: &Row) -> bool {
         match r {
+            Row::Group(_) => false,
+            Row::Lanes(l) => self.m.style(l[0]) == Style::Analog,
+            Row::B(i) => self.m.style(*i) == Style::Analog,
+        }
+    }
+
+    /// Whether the analog panels share the window's height.
+    fn fills(&self) -> bool {
+        self.m.plots != Plots::Digital
+    }
+
+    /// The least height of a row: a panel shows all its names.
+    fn min_h(r: &Row) -> f32 {
+        match r {
+            Row::Lanes(l) if l.len() > 1 => l.len() as f32 * NAME_H + 8.0,
+            _ => NAME_H,
+        }
+    }
+
+    /// The height of every row in a window `height` high: analog panels
+    /// share what the other rows leave, by their sizes.
+    fn heights(&self, rows: &[Row], height: f32) -> Vec<f32> {
+        let size = |r: &Row| match r {
+            Row::Lanes(l) => self.m.size(l),
+            _ => 1.0,
+        };
+        let fixed = |r: &Row| match r {
             Row::Group(_) => GROUP_H,
-            Row::Lane(i) | Row::B(i) if self.m.style(*i) == Style::Analog => {
-                ANALOG_H
-            }
-            Row::Lane(_) | Row::B(_) => ROW_H,
+            r if self.is_panel(r) => ANALOG_H * size(r),
+            r => ROW_H * size(r),
+        };
+        let shares = |r: &Row| self.fills() && self.is_panel(r);
+        let sizes: f32 = rows.iter().filter(|r| shares(r)).map(size).sum();
+        let used: f32 = rows.iter().filter(|r| !shares(r)).map(fixed).sum();
+        let unit = ((height - used) / sizes.max(0.01)).max(ANALOG_H);
+        rows.iter()
+            .map(|r| {
+                let h = if shares(r) { unit * size(r) } else { fixed(r) };
+                h.max(Self::min_h(r))
+            })
+            .collect()
+    }
+
+    /// Whether analog panels take the height the other rows leave.
+    fn filled(&self, rows: &[Row]) -> bool {
+        self.fills() && rows.iter().any(|r| self.is_panel(r))
+    }
+
+    /// The row that gives the height when the lower edge of row `k` moves:
+    /// none is needed when nothing fills the window.
+    fn partner(&self, rows: &[Row], k: usize) -> Option<usize> {
+        let mut below =
+            (k + 1..rows.len()).filter(|m| matches!(rows[*m], Row::Lanes(_)));
+        let first = below.clone().next();
+        below.find(|m| self.is_panel(&rows[*m])).or(first)
+    }
+
+    /// The mouse moved the lower edge of row `k` by `d`.
+    fn move_edge(&mut self, rows: &[Row], heights: &[f32], k: usize, d: f32) {
+        let min = |k: usize| {
+            let least = if self.is_panel(&rows[k]) { 40.0 } else { 20.0 };
+            Self::min_h(&rows[k]).max(least).min(heights[k])
+        };
+        let mut new = heights.to_vec();
+        let filled = self.filled(rows);
+        let low = min(k) - heights[k];
+        if filled {
+            let Some(m) = self.partner(rows, k) else {
+                return;
+            };
+            let d = d.clamp(low, heights[m] - min(m));
+            new[k] += d;
+            new[m] -= d;
+        } else {
+            new[k] += d.max(low);
+        }
+        let panels: Vec<f32> = rows
+            .iter()
+            .zip(&new)
+            .filter(|(r, _)| self.is_panel(r))
+            .map(|(_, h)| *h)
+            .collect();
+        let mean = panels.iter().sum::<f32>() / panels.len().max(1) as f32;
+        for (k, r) in rows.iter().enumerate() {
+            let Row::Lanes(l) = r else { continue };
+            let normal = match self.is_panel(r) {
+                true if filled => mean,
+                true => ANALOG_H,
+                false => ROW_H,
+            };
+            self.m.set_size(l, new[k] / normal);
         }
     }
 
@@ -1409,14 +1704,201 @@ impl App {
         });
     }
 
+    /// The waves: one window or more, with the same time axis.
     fn waves(&mut self, ui: &mut egui::Ui) {
         let avail = ui.available_rect_before_wrap();
-        let (rect, resp) =
-            ui.allocate_exact_size(avail.size(), Sense::click_and_drag());
+        let (rect, _) = ui.allocate_exact_size(avail.size(), Sense::hover());
+        let mut drawn = Vec::new();
+        let tiles = crate::window::tiles(rect, self.m.windows);
+        if tiles.len() == 1 {
+            self.window(ui, rect, 0, &mut drawn);
+        } else {
+            let press = ui.input(|i| {
+                i.pointer.interact_pos().filter(|_| i.pointer.any_pressed())
+            });
+            let mut close = None;
+            for (w, tile) in tiles.iter().enumerate() {
+                if w == self.m.windows {
+                    crate::window::empty_cell(ui, *tile);
+                    break;
+                }
+                if press.is_some_and(|p| tile.contains(p)) {
+                    self.m.active = w;
+                }
+                self.window(ui, tile.shrink(1.0), w, &mut drawn);
+                let id = ui.id().with(("close", w));
+                if crate::window::close_button(ui, id, *tile) {
+                    close = Some(w);
+                }
+            }
+            if let Some(tile) = tiles.get(self.m.active) {
+                ui.painter().rect_stroke(
+                    *tile,
+                    CornerRadius::ZERO,
+                    Stroke::new(1.5_f32, p().cursor_b),
+                    StrokeKind::Inside,
+                );
+            }
+            if let Some(w) = close {
+                self.m.close_window(w);
+                self.drag = None;
+                return;
+            }
+        }
+        self.drop_signal(ui, rect, &drawn);
+    }
+
+    /// Where a signal dragged to `pos` goes, and the area to mark.
+    fn drop_at(
+        &self,
+        d: &Dragged,
+        pos: Pos2,
+        area: Rect,
+        drawn: &[Drawn],
+    ) -> Option<(Drop, Rect)> {
+        if !area.contains(pos) {
+            return None;
+        }
+        // the right edge opens another window
+        let n = self.m.windows;
+        let edge = if n == 1 { area.width() * 0.12 } else { 36.0 };
+        if n < Model::MAX_WINDOWS && pos.x > area.right() - edge {
+            let tiles = crate::window::tiles(area, n + 1);
+            return Some((Drop::Place(None, n), tiles[n]));
+        }
+        let Some(row) = drawn.iter().find(|r| r.rect.contains(pos)) else {
+            let tiles = crate::window::tiles(area, n);
+            let w = tiles.iter().position(|t| t.contains(pos))?;
+            if w == n {
+                return (n < Model::MAX_WINDOWS)
+                    .then_some((Drop::Place(None, n), tiles[n]));
+            }
+            let mut mark = tiles[w];
+            let below = drawn
+                .iter()
+                .filter(|r| r.window == w)
+                .map(|r| r.rect.bottom())
+                .fold(mark.top() + RULER_H, f32::max);
+            mark.min.y = below.min(mark.bottom() - 4.0);
+            return Some((Drop::Place(None, w), mark));
+        };
+        let j = row.lanes[0];
+        let f = (pos.y - row.rect.top()) / row.rect.height();
+        let panel = d.analog && self.m.can_merge(j) && !row.b;
+        if panel && (0.15..=0.85).contains(&f) {
+            let same = d.lane.is_some_and(|i| row.lanes.contains(&i));
+            return (!same).then_some((Drop::Merge(j), row.rect));
+        }
+        if d.lane.is_some_and(|i| row.lanes == [i]) {
+            return None;
+        }
+        let after = f > 0.5 || row.b;
+        let y = if after {
+            row.rect.bottom()
+        } else {
+            row.rect.top()
+        };
+        let line = Rect::from_x_y_ranges(row.rect.x_range(), y - 2.0..=y + 2.0);
+        Some((Drop::Place(Some((j, after)), row.window), line))
+    }
+
+    /// A signal dragged over the waves: mark the place, drop it there.
+    fn drop_signal(&mut self, ui: &egui::Ui, area: Rect, drawn: &[Drawn]) {
+        let Some(d) = self.drag.take() else {
+            return;
+        };
+        let pos = match crate::window::dragging(ui) {
+            crate::window::Drag::Over(pos) => pos,
+            crate::window::Drag::Dropped(pos) => {
+                if let Some((to, _)) = self.drop_at(&d, pos, area, drawn) {
+                    self.drop_on(&d, to);
+                }
+                return;
+            }
+            crate::window::Drag::Ended => return,
+        };
+        let to = self.drop_at(&d, pos, area, drawn);
+        let what = to.map(|(to, _)| match to {
+            Drop::Merge(j) => format!("merge with {}", self.m.lanes[j].name),
+            Drop::Place(None, w) if w == self.m.windows => {
+                "open a new window".into()
+            }
+            Drop::Place(..) => "move here".into(),
+        });
+        crate::window::show_drag(ui, pos, &d.name, what, to.map(|t| t.1));
+        self.drag = Some(d);
+    }
+
+    fn drop_on(&mut self, d: &Dragged, to: Drop) {
+        let known =
+            |i: &usize| self.m.lanes.get(*i).is_some_and(|l| l.name == d.name);
+        let i = match d.lane {
+            Some(i) if known(&i) => i,
+            Some(_) => return,
+            None => match self.m.lanes.iter().position(|l| l.name == d.name) {
+                Some(i) => i,
+                None => {
+                    self.m.add(std::slice::from_ref(&d.name), None);
+                    match self.m.lanes.len().checked_sub(1) {
+                        Some(i) if self.m.lanes[i].name == d.name => i,
+                        _ => return,
+                    }
+                }
+            },
+        };
+        match to {
+            Drop::Merge(j) => self.m.merge(i, j),
+            Drop::Place(next_to, w) => self.m.place(i, next_to, w),
+        };
+        if let Some(s) = self.m.selected {
+            self.m.active = self.m.lanes[s].window;
+        }
+    }
+
+    /// One window of waves: time ruler, names and lanes.
+    fn window(
+        &mut self,
+        ui: &mut egui::Ui,
+        rect: Rect,
+        window: usize,
+        drawn: &mut Vec<Drawn>,
+    ) {
+        let resp = ui.interact(
+            rect,
+            ui.id().with(("waves", window)),
+            Sense::click_and_drag(),
+        );
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, CornerRadius::ZERO, p().bg);
-        let wave_x0 = rect.left() + NAME_W;
-        let wave_w = (rect.width() - NAME_W - 8.0).max(50.0);
+        let rows = self.rows(window);
+        let heights = self.heights(&rows, rect.height() - RULER_H);
+        let analog = rows.iter().any(|r| self.is_panel(r));
+        let name_w = NAME_W.min(rect.width() * 0.3);
+        // digital lanes start at the names, unless a panel needs its values
+        let wave_x0 = rect.left() + name_w + if analog { AXIS_W } else { 0.0 };
+        // more units in a panel than one: their axes go to the right
+        let axes = rows
+            .iter()
+            .map(|r| match r {
+                Row::Lanes(l) if self.is_panel(r) => {
+                    let mut units = Units::default();
+                    for i in l {
+                        units.of(plot::unit_of(&self.m.lanes[*i].name));
+                    }
+                    units.len()
+                }
+                _ => 1,
+            })
+            .max()
+            .unwrap_or(1);
+        let margin = if axes > 1 {
+            AXIS_W * (axes - 1) as f32
+        } else if self.m.windows > 1 {
+            32.0 // the close button
+        } else {
+            8.0
+        };
+        let wave_w = (rect.right() - wave_x0 - margin).max(50.0);
         let end = self.m.end;
         let view = self.m.view;
         let from = view.from.max(0.0) as Zs;
@@ -1424,8 +1906,7 @@ impl App {
 
         // input: zoom (ctrl/cmd + wheel, pinch), pan (drag, horizontal wheel),
         // scroll lanes (vertical wheel), cursors (left/right click)
-        let rows = self.rows();
-        let total_h: f32 = rows.iter().map(|r| self.row_h(r)).sum();
+        let total_h: f32 = heights.iter().sum();
         let max_scroll = (total_h - (rect.height() - RULER_H)).max(0.0);
         if let Some(pos) = resp.hover_pos() {
             let (zoom, scroll, modifiers) = ui.input(|i| {
@@ -1439,12 +1920,12 @@ impl App {
                     let dx = if scroll.x != 0.0 { scroll.x } else { scroll.y };
                     self.m.view.pan(-f64::from(dx / wave_w), end);
                 } else {
-                    self.scroll =
-                        (self.scroll - scroll.y).clamp(0.0, max_scroll);
+                    self.scroll[window] -= scroll.y;
                 }
             }
         }
-        self.scroll = self.scroll.clamp(0.0, max_scroll);
+        let scroll = self.scroll[window].clamp(0.0, max_scroll);
+        self.scroll[window] = scroll;
         // drag: left zooms to the dragged range (as in GTKWave); middle,
         // or Alt + left, pans
         let alt = ui.input(|i| i.modifiers.alt);
@@ -1483,7 +1964,10 @@ impl App {
 
         // ruler and grid
         let span = (to - from).max(1);
-        let step = tick_step(span, ((wave_w / 110.0) as u128).max(2));
+        let step = tick_step(
+            span,
+            (wave_w / 110.0).max((wave_w / 60.0).min(5.0)).max(2.0) as u128,
+        );
         let (unit, size) = axis_unit(step);
         let ruler =
             Rect::from_min_size(rect.min, Vec2::new(rect.width(), RULER_H));
@@ -1564,10 +2048,10 @@ impl App {
             rect.max,
         );
         let painter = painter.with_clip_rect(clip);
-        let mut y = ruler.bottom() - self.scroll;
-        let mut lane_at: Vec<(f32, f32, usize)> = Vec::new();
-        for row in &rows {
-            let h = self.row_h(row);
+        let mut y = ruler.bottom() - scroll;
+        let first_drawn = drawn.len();
+        for (row, h) in rows.iter().zip(&heights) {
+            let h = *h;
             if y + h >= clip.top() && y <= clip.bottom() {
                 match row {
                     Row::Group(name) => {
@@ -1597,30 +2081,54 @@ impl App {
                             }
                         }
                     }
-                    Row::Lane(i) => {
-                        self.lane_name(
-                            ui,
-                            &painter,
-                            *i,
-                            Rect::from_min_size(
-                                Pos2::new(rect.left(), y),
-                                Vec2::new(NAME_W, h),
-                            ),
-                            clip,
-                        );
+                    Row::Lanes(lanes) => {
                         let r = Rect::from_min_size(
                             Pos2::new(wave_x0, y),
                             Vec2::new(wave_w, h),
                         );
-                        self.draw_lane(&painter, *i, r, from, to);
-                        self.draw_marks(&painter, *i, r);
-                        lane_at.push((y, y + h, *i));
+                        let scales =
+                            self.draw_lanes(&painter, lanes, r, from, to);
+                        for i in lanes {
+                            self.draw_marks(&painter, *i, r);
+                        }
+                        self.lane_names(
+                            ui,
+                            &painter,
+                            lanes,
+                            Rect::from_min_size(
+                                Pos2::new(rect.left(), y),
+                                Vec2::new(name_w, h),
+                            ),
+                            clip,
+                        );
+                        drawn.push(Drawn {
+                            rect: Rect::from_min_size(
+                                Pos2::new(rect.left(), y),
+                                Vec2::new(rect.width(), h),
+                            )
+                            .intersect(clip),
+                            lanes: lanes.clone(),
+                            scales,
+                            b: false,
+                            window,
+                        });
                     }
                     Row::B(i) => {
                         let nr = Rect::from_min_size(
                             Pos2::new(rect.left(), y),
-                            Vec2::new(NAME_W, h),
+                            Vec2::new(name_w, h),
                         );
+                        drawn.push(Drawn {
+                            rect: Rect::from_min_size(
+                                nr.min,
+                                Vec2::new(rect.width(), h),
+                            )
+                            .intersect(clip),
+                            lanes: vec![*i],
+                            scales: Vec::new(),
+                            b: true,
+                            window,
+                        });
                         painter.rect_filled(
                             nr,
                             CornerRadius::ZERO,
@@ -1658,16 +2166,28 @@ impl App {
                             .as_ref()
                             .and_then(|c| c.sigs.get(&lane.name))
                         {
-                            let c = color(lane.color).gamma_multiply(0.55);
-                            self.draw_sig(
-                                &painter,
-                                sig,
-                                self.m.style(*i),
-                                c,
-                                r,
-                                from,
-                                to,
-                            );
+                            let style = self.m.style(*i);
+                            if style == Style::Analog {
+                                let curve = Curve {
+                                    sig,
+                                    unit: plot::unit_of(&lane.name),
+                                    color: curve_color(lane.color)
+                                        .gamma_multiply(0.55),
+                                    width: 1.5,
+                                };
+                                self.draw_analog(
+                                    &painter,
+                                    &[curve],
+                                    r,
+                                    from,
+                                    to,
+                                );
+                            } else {
+                                let c = color(lane.color).gamma_multiply(0.55);
+                                self.draw_sig(
+                                    &painter, sig, style, c, r, from, to,
+                                );
+                            }
                         }
                         self.draw_marks(&painter, *i, r);
                     }
@@ -1682,11 +2202,50 @@ impl App {
             }
             y += h;
         }
-        if self.m.lanes.is_empty() {
+        // edges to drag, on top of the rows
+        let mut edges: Vec<(usize, crate::window::Edge)> = Vec::new();
+        let mut y = ruler.bottom() - scroll;
+        let filled = self.filled(&rows);
+        for (k, (row, h)) in rows.iter().zip(&heights).enumerate() {
+            y += h;
+            // the last row of a filled window ends with it
+            if !matches!(row, Row::Lanes(_))
+                || (filled && self.partner(&rows, k).is_none())
+            {
+                continue;
+            }
+            let r = Rect::from_min_max(
+                Pos2::new(rect.left(), y - h),
+                Pos2::new(rect.right(), y),
+            );
+            let id = ui.id().with(("edge", window, k));
+            if let Some(e) = crate::window::edge(ui, id, r, clip) {
+                edges.push((k, e));
+            }
+        }
+        for (k, e) in edges {
+            match e {
+                crate::window::Edge::Moved(d) => {
+                    self.move_edge(&rows, &heights, k, d);
+                }
+                crate::window::Edge::Reset => {
+                    for r in &rows {
+                        if let Row::Lanes(l) = r {
+                            self.m.set_size(l, 1.0);
+                        }
+                    }
+                }
+            }
+        }
+        if rows.is_empty() {
             painter.text(
                 rect.center(),
                 Align2::CENTER_CENTER,
-                "double-click signals in the tree to add them",
+                if self.m.lanes.is_empty() {
+                    "double-click signals in the tree to add them"
+                } else {
+                    "drag signals here"
+                },
                 FontId::proportional(14.0),
                 p().dim,
             );
@@ -1696,17 +2255,33 @@ impl App {
         // of the lane under the mouse, within 6 pixels); right click opens
         // the menu
         let snap_tol = view.span() / f64::from(wave_w) * 6.0;
+        // the lane at a place; in a panel with several, the nearest curve
+        let lane_at = |m: &Model, pos: Pos2| -> Option<usize> {
+            let row = drawn[first_drawn..]
+                .iter()
+                .find(|r| !r.b && r.rect.contains(pos))?;
+            let t = view.x_to_t(pos.x, wave_x0, wave_w).max(0.0) as Zs;
+            let far = |i: usize, s: &Scale| {
+                m.sigs
+                    .get(&m.lanes[i].name)
+                    .and_then(|sig| plot::value_at(sig, t))
+                    .map_or(f32::INFINITY, |v| (s.y(v) - pos.y).abs())
+            };
+            row.lanes
+                .iter()
+                .zip(&row.scales)
+                .min_by(|a, b| far(*a.0, a.1).total_cmp(&far(*b.0, b.1)))
+                .map(|(i, _)| *i)
+                .or(row.lanes.first().copied())
+        };
         let click = |m: &Model, pos: Pos2| -> Option<Zs> {
             if pos.x < wave_x0 {
                 return None;
             }
             let t = view.x_to_t(pos.x, wave_x0, wave_w).max(0.0);
-            let lane = lane_at
-                .iter()
-                .find(|(a, b, _)| pos.y >= *a && pos.y < *b)
-                .map(|l| l.2);
             Some(
-                lane.and_then(|i| m.snap(i, t, snap_tol))
+                lane_at(m, pos)
+                    .and_then(|i| m.snap(i, t, snap_tol))
                     .unwrap_or(t.round() as Zs),
             )
         };
@@ -1720,19 +2295,14 @@ impl App {
                     self.m.cursor_a = Some(t);
                 }
             }
-            if let Some(l) =
-                lane_at.iter().find(|(a, b, _)| pos.y >= *a && pos.y < *b)
-            {
-                self.m.selected = Some(l.2);
+            if let Some(i) = lane_at(&self.m, pos) {
+                self.m.selected = Some(i);
             }
         }
         if resp.secondary_clicked()
             && let Some(pos) = resp.interact_pointer_pos()
         {
-            let lane = lane_at
-                .iter()
-                .find(|(a, b, _)| pos.y >= *a && pos.y < *b)
-                .map(|l| l.2);
+            let lane = lane_at(&self.m, pos);
             self.menu_at = click(&self.m, pos).map(|t| (t, lane));
         }
         resp.context_menu(|ui| self.wave_menu(ui));
@@ -1808,65 +2378,95 @@ impl App {
         }
     }
 
-    /// The name column of a lane: name, value at cursor A, context menu.
-    fn lane_name(
+    /// The name column of a row: every lane's name, its value at cursor A
+    /// and its menu. A name can be dragged.
+    fn lane_names(
         &mut self,
         ui: &mut egui::Ui,
         painter: &egui::Painter,
-        i: usize,
+        lanes: &[usize],
         r: Rect,
         clip: Rect,
     ) {
-        let selected = self.m.selected == Some(i);
-        if selected {
-            painter.rect_filled(r, CornerRadius::ZERO, p().selected);
-        }
-        let lane = &self.m.lanes[i];
-        let label = lane.name.strip_prefix("TOP.").unwrap_or(&lane.name);
-        let label = if label.chars().count() > 26 {
-            format!(
-                "…{}",
-                label
-                    .chars()
-                    .rev()
-                    .take(25)
-                    .collect::<String>()
-                    .chars()
-                    .rev()
-                    .collect::<String>()
-            )
-        } else {
-            label.to_string()
-        };
-        painter.text(
-            Pos2::new(r.left() + 8.0, r.top() + 13.0),
-            Align2::LEFT_CENTER,
-            label,
-            FontId::monospace(12.0),
-            color(lane.color),
-        );
-        if let Some(a) = self.m.cursor_a {
+        for (k, i) in lanes.iter().enumerate() {
+            let i = *i;
+            let analog = self.m.style(i) == Style::Analog;
+            // in a narrow window the value goes below the name
+            let two_lines = analog && r.width() < NAME_W;
+            let area = if lanes.len() == 1 {
+                r
+            } else {
+                let h = if two_lines { 2.0 * NAME_H } else { NAME_H };
+                Rect::from_min_size(
+                    Pos2::new(r.left(), r.top() + 4.0 + k as f32 * h),
+                    Vec2::new(r.width(), h),
+                )
+            };
+            if self.m.selected == Some(i) {
+                painter.rect_filled(area, CornerRadius::ZERO, p().selected);
+            }
+            let y = if lanes.len() == 1 {
+                area.top() + 13.0
+            } else {
+                area.top() + NAME_H / 2.0
+            };
+            let lane = &self.m.lanes[i];
+            let c = if analog {
+                curve_color(lane.color)
+            } else {
+                color(lane.color)
+            };
+            let value = self.m.cursor_a.map(|a| self.m.value_text(i, a));
+            let mut room = r.width() - 14.0;
+            if let Some(v) = value.as_ref().filter(|_| !two_lines) {
+                room -= v.chars().count() as f32 * 6.7 + 6.0;
+            }
+            let label = lane.name.strip_prefix("TOP.").unwrap_or(&lane.name);
             painter.text(
-                Pos2::new(r.right() - 6.0, r.top() + 13.0),
-                Align2::RIGHT_CENTER,
-                self.m.value_text(i, a),
-                FontId::monospace(11.0),
-                p().cursor_a,
+                Pos2::new(r.left() + 8.0, y),
+                Align2::LEFT_CENTER,
+                clip_start(label, ((room / 7.3) as usize).clamp(8, 26)),
+                FontId::monospace(12.0),
+                c,
             );
+            if let Some(v) = value {
+                painter.text(
+                    Pos2::new(
+                        r.right() - 6.0,
+                        if two_lines { y + NAME_H - 2.0 } else { y },
+                    ),
+                    Align2::RIGHT_CENTER,
+                    v,
+                    FontId::monospace(11.0),
+                    p().cursor_a,
+                );
+            }
+            let hit = ui.interact(
+                area.intersect(clip),
+                ui.id().with(("lane", i)),
+                Sense::click_and_drag(),
+            );
+            if hit.clicked() {
+                self.m.selected = Some(i);
+            }
+            if hit.drag_started_by(PointerButton::Primary) {
+                self.m.selected = Some(i);
+                self.drag = Some(Dragged {
+                    name: self.m.lanes[i].name.clone(),
+                    lane: Some(i),
+                    analog: self.m.can_merge(i),
+                });
+            }
+            hit.context_menu(|ui| self.lane_menu(ui, i));
         }
-        let hit = ui.interact(
-            r.intersect(clip),
-            ui.id().with(("lane", i)),
-            Sense::click(),
-        );
-        if hit.clicked() {
-            self.m.selected = Some(i);
-        }
-        hit.context_menu(|ui| self.lane_menu(ui, i));
     }
 
     /// A lane's right-click menu (on its name, or on its waves).
     fn lane_menu(&mut self, ui: &mut egui::Ui, i: usize) {
+        if i >= self.m.lanes.len() {
+            ui.close(); // removed while the menu was open
+            return;
+        }
         ui.label(egui::RichText::new(&self.m.lanes[i].name).strong());
         ui.separator();
         ui.label("Show as");
@@ -1881,13 +2481,55 @@ impl App {
             for c in 0..PALETTE_LEN {
                 let (rr, cr) =
                     ui.allocate_exact_size(Vec2::splat(14.0), Sense::click());
-                ui.painter()
-                    .rect_filled(rr, CornerRadius::same(3), color(c));
+                let shown = if self.m.style(i) == Style::Analog {
+                    curve_color(c)
+                } else {
+                    color(c)
+                };
+                ui.painter().rect_filled(rr, CornerRadius::same(3), shown);
                 if cr.clicked() {
                     self.m.lanes[i].color = c;
                 }
             }
         });
+        ui.separator();
+        if self.m.can_merge(i) {
+            if let Some(j) = self.m.analog_above(i)
+                && ui.button("Merge with the panel above").clicked()
+            {
+                self.m.merge(i, j);
+                ui.close();
+                return;
+            }
+            if self.m.panel_of(i).len() > 1
+                && ui.button("Move to its own panel").clicked()
+            {
+                self.m.split(i);
+                ui.close();
+                return;
+            }
+        }
+        let here = self.m.lanes[i].window;
+        let n = self.m.windows;
+        let mut to = None;
+        if n > 1 {
+            ui.menu_button("Move to window", |ui| {
+                for w in (0..n).filter(|w| *w != here) {
+                    if ui.button(format!("{}", w + 1)).clicked() {
+                        to = Some(w);
+                    }
+                }
+            });
+        }
+        if n < Model::MAX_WINDOWS && ui.button("Move to a new window").clicked()
+        {
+            to = Some(n);
+        }
+        if let Some(w) = to {
+            self.m.place(i, None, w);
+            ui.close();
+            return;
+        }
         ui.separator();
         if ui.button("Move up").clicked() {
             self.m.move_lane(i, true);
@@ -1913,6 +2555,7 @@ impl App {
         if ui.button("Remove").clicked() {
             self.m.remove(i);
             ui.close();
+            return;
         }
         if let Some(lv) = self.live.as_mut() {
             let name = self.m.lanes[i].name.clone();
@@ -1920,26 +2563,145 @@ impl App {
         }
     }
 
-    fn draw_lane(
+    /// Draw a row's lanes; an analog panel returns each lane's scale.
+    fn draw_lanes(
         &self,
         painter: &egui::Painter,
-        i: usize,
+        lanes: &[usize],
         r: Rect,
         from: Zs,
         to: Zs,
-    ) {
-        let lane = &self.m.lanes[i];
-        if let Some(sig) = self.m.sigs.get(&lane.name) {
-            self.draw_sig(
-                painter,
-                sig,
-                self.m.style(i),
-                color(lane.color),
-                r,
-                from,
-                to,
-            );
+    ) -> Vec<Scale> {
+        let style = self.m.style(lanes[0]);
+        if style != Style::Analog {
+            let lane = &self.m.lanes[lanes[0]];
+            if let Some(sig) = self.m.sigs.get(&lane.name) {
+                let c = color(lane.color);
+                self.draw_sig(painter, sig, style, c, r, from, to);
+            }
+            return Vec::new();
         }
+        let curves: Vec<Curve> = lanes
+            .iter()
+            .filter_map(|i| {
+                let lane = &self.m.lanes[*i];
+                let selected = self.m.selected == Some(*i) && lanes.len() > 1;
+                Some(Curve {
+                    sig: self.m.sigs.get(&lane.name)?,
+                    unit: plot::unit_of(&lane.name),
+                    color: curve_color(lane.color),
+                    width: if selected { 2.5 } else { 1.5 },
+                })
+            })
+            .collect();
+        self.draw_analog(painter, &curves, r, from, to)
+    }
+
+    /// Curves in one analog panel, with values and a grid. Curves of the same
+    /// unit share an axis; other units than the first (a current with a
+    /// voltage) have theirs at the right.
+    fn draw_analog(
+        &self,
+        painter: &egui::Painter,
+        curves: &[Curve],
+        r: Rect,
+        from: Zs,
+        to: Zs,
+    ) -> Vec<Scale> {
+        let view = self.m.view;
+        let x_of = |t: Zs| view.t_to_x(t as f64, r.left(), r.width());
+        let inside = painter.with_clip_rect(painter.clip_rect().intersect(r));
+        let (top, bot) = (r.top() + 9.0, r.bottom() - 9.0);
+        let mut units = Units::default();
+        let axis: Vec<usize> =
+            curves.iter().map(|c| units.of(c.unit)).collect();
+        let points: Vec<Vec<(Zs, f64)>> = curves
+            .iter()
+            .map(|c| plot::curve(c.sig, from, to))
+            .collect();
+        let mut scales = vec![
+            Scale {
+                lo: 0.0,
+                hi: 1.0,
+                top,
+                bot,
+            };
+            units.len()
+        ];
+        for (side, scale) in scales.iter_mut().enumerate() {
+            let Some((lo, hi)) = plot::value_range(
+                axis.iter()
+                    .zip(&points)
+                    .filter(|(a, _)| **a == side)
+                    .flat_map(|(_, p)| p),
+            ) else {
+                continue;
+            };
+            let n = ((bot - top) / 40.0).clamp(2.0, 12.0) as usize;
+            let (lo, hi, ticks) = y_axis(lo, hi, n);
+            (scale.lo, scale.hi) = (lo, hi);
+            let mut mine =
+                curves.iter().zip(&axis).filter(|(_, a)| **a == side);
+            let first = mine.next().map(|(c, _)| c);
+            let unit = first.map_or("", |c| c.unit);
+            // with several axes, one that has a single curve gets its colour
+            let ink = match first {
+                Some(c) if units.len() > 1 && mine.next().is_none() => c.color,
+                _ => p().dim,
+            };
+            let x_axis = r.right() + AXIS_W * (side.max(1) - 1) as f32;
+            if side > 0 {
+                painter.vline(
+                    x_axis,
+                    r.y_range(),
+                    Stroke::new(1.0_f32, p().grid),
+                );
+            }
+            for v in &ticks {
+                let y = scale.y(*v);
+                let (x, align) = if side == 0 {
+                    inside.line_segment(
+                        [Pos2::new(r.left(), y), Pos2::new(r.right(), y)],
+                        Stroke::new(1.0_f32, p().grid_minor),
+                    );
+                    (r.left() - 5.0, Align2::RIGHT_CENTER)
+                } else {
+                    (x_axis + 5.0, Align2::LEFT_CENTER)
+                };
+                painter.text(
+                    Pos2::new(x, y),
+                    align,
+                    tick_text(*v, &ticks, unit),
+                    FontId::monospace(10.0),
+                    ink,
+                );
+            }
+        }
+        painter.line_segment(
+            [r.left_top(), r.left_bottom()],
+            Stroke::new(1.0_f32, p().grid),
+        );
+        for ((c, pts), a) in curves.iter().zip(&points).zip(&axis) {
+            let scale = scales[*a];
+            let pts = pts
+                .iter()
+                .map(|(t, v)| Pos2::new(x_of(*t), scale.y(*v)))
+                .collect();
+            inside.add(Shape::line(thin(pts), Stroke::new(c.width, c.color)));
+        }
+        // a dot where a cursor crosses a curve
+        for t in [self.m.cursor_a, self.m.cursor_b].into_iter().flatten() {
+            for (c, a) in curves.iter().zip(&axis) {
+                if let Some(v) = plot::value_at(c.sig, t) {
+                    inside.circle_filled(
+                        Pos2::new(x_of(t), scales[*a].y(v)),
+                        3.5,
+                        c.color,
+                    );
+                }
+            }
+        }
+        axis.iter().map(|a| scales[*a]).collect()
     }
 
     /// Differences with the compared file (red shading) and glitches (red
@@ -2023,50 +2785,6 @@ impl App {
         let segs = segments(sig, from, to);
         let (top, bot) = (r.top() + 4.0, r.bottom() - 4.0);
         match style {
-            Style::Analog => {
-                let vals: Vec<f64> = segs
-                    .iter()
-                    .filter_map(|s| s.2.and_then(Val::as_f64))
-                    .collect();
-                let (mut lo, mut hi) = vals
-                    .iter()
-                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| {
-                        (a.min(*v), b.max(*v))
-                    });
-                if !lo.is_finite() {
-                    return;
-                }
-                if hi - lo < 1e-30 {
-                    lo -= 1.0;
-                    hi += 1.0;
-                }
-                let vy =
-                    |v: f64| bot - ((v - lo) / (hi - lo)) as f32 * (bot - top);
-                let mut pts: Vec<Pos2> = Vec::new();
-                for (t0, t1, v) in &segs {
-                    let Some(n) = v.and_then(Val::as_f64) else {
-                        continue;
-                    };
-                    pts.push(Pos2::new(x_of(*t0), vy(n)));
-                    if !sig.linear || *t1 == to {
-                        pts.push(Pos2::new(x_of(*t1), vy(n)));
-                    }
-                }
-                let pts = thin(pts);
-                painter.add(Shape::line(pts, Stroke::new(1.5_f32, c)));
-                for (v, yy, align) in [
-                    (hi, top, Align2::LEFT_TOP),
-                    (lo, bot, Align2::LEFT_BOTTOM),
-                ] {
-                    painter.text(
-                        Pos2::new(r.left() + 4.0, yy),
-                        align,
-                        short_num(v),
-                        FontId::monospace(10.0),
-                        p().dim,
-                    );
-                }
-            }
             Style::Digital => {
                 let mut last: Option<f32> = None;
                 let mut dense: Option<(f32, f32)> = None;
@@ -2211,7 +2929,8 @@ impl App {
 
 enum Row {
     Group(String),
-    Lane(usize),
+    /// A lane, or the lanes of a shared analog panel.
+    Lanes(Vec<usize>),
     /// The compared file's signal for lane `i`.
     B(usize),
 }
@@ -2266,6 +2985,7 @@ enum TreeAct {
     },
     Remove(String),
     Select(String),
+    Drag(String),
     Copy(String),
 }
 
@@ -2338,6 +3058,9 @@ fn scope_ui(
         let r = ui.selectable_label(t.selected == Some(full.as_str()), text);
         if r.clicked() {
             t.acts.push(TreeAct::Select(full.clone()));
+        }
+        if r.interact(Sense::drag()).drag_started() {
+            t.acts.push(TreeAct::Drag(full.clone()));
         }
         if r.double_clicked() {
             t.acts.push(TreeAct::Add {
@@ -2461,6 +3184,7 @@ fn save_png(
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        crate::icon::settle(ctx);
         self.settings.frame(ctx);
         for c in self.to_window.drain(..) {
             ctx.send_viewport_cmd(c);
@@ -2852,5 +3576,169 @@ mod tests {
             assert!((v.span() - before.span()).abs() < 1.0, "{v:?}");
             assert!(v.from > before.from, "{before:?} -> {v:?}");
         }
+    }
+
+    /// Three voltages, a current and a bit; signals as given, in order.
+    fn analog_app(names: &[&str]) -> App {
+        let mut a = app();
+        let mut sigs = rsvsim_wave::csv::parse(
+            "time_ns,v(a),v(b),v(c),i(d)\n0,0,1,2,0\n10,1,2,3,0.001\n\
+             20,0,1,2,0\n70,1,2,3,0.001\n",
+            NS,
+        )
+        .unwrap();
+        sigs.push(Sig {
+            name: "bit".into(),
+            changes: vec![
+                (0, Val::Bits("0".into())),
+                (5 * NS, Val::Bits("1".into())),
+            ],
+            linear: false,
+        });
+        a.m = Model::new(Source::Samples {
+            path: "t.csv".into(),
+            sigs,
+        });
+        let names: Vec<String> =
+            names.iter().map(|n| (*n).to_string()).collect();
+        a.m.add(&names, None);
+        assert_eq!(a.m.lanes.len(), names.len());
+        a
+    }
+
+    fn drag_from(from: Pos2, to: Pos2) -> Vec<Vec<Event>> {
+        let ev = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let mut b = vec![vec![Event::PointerMoved(from)], vec![ev(from, true)]];
+        for k in 1..=5 {
+            b.push(vec![Event::PointerMoved(from.lerp(to, k as f32 / 5.0))]);
+        }
+        b.extend([vec![ev(to, false)], vec![]]);
+        b
+    }
+
+    fn shown(a: &App, window: usize) -> Vec<Vec<&str>> {
+        a.m.blocks(window)
+            .iter()
+            .map(|b| b.iter().map(|i| a.m.lanes[*i].name.as_str()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn analog_panels_fill_the_window() {
+        let a = analog_app(&["v(a)", "bit", "v(b)"]);
+        let rows = a.rows(0);
+        assert_eq!(a.heights(&rows, 626.0), [300.0, ROW_H, 300.0]);
+        // too low: panels keep a readable height and the window scrolls
+        assert_eq!(a.heights(&rows, 100.0), [ANALOG_H, ROW_H, ANALOG_H]);
+        let one = analog_app(&["v(a)"]);
+        assert_eq!(one.heights(&one.rows(0), 600.0), [600.0]);
+    }
+
+    #[test]
+    fn plots_switch() {
+        let mut a = analog_app(&["v(a)", "bit"]);
+        a.m.plots = Plots::Digital;
+        assert_eq!(a.heights(&a.rows(0), 600.0), [ANALOG_H, ROW_H]);
+        a.m.plots = Plots::Analog;
+        assert_eq!(a.heights(&a.rows(0), 600.0), [300.0, 300.0]);
+        // a lane's own format wins
+        a.m.lanes[1].style = "digital".into();
+        assert_eq!(a.heights(&a.rows(0), 600.0), [574.0, ROW_H]);
+        drive(&mut a, Modifiers::NONE, vec![vec![]]);
+    }
+
+    #[test]
+    fn dragging_a_name_merges_moves_and_opens_a_window() {
+        // rows at y = 34..492: three panels, about 152 high
+        let mut a = analog_app(&["v(a)", "v(b)", "v(c)"]);
+        let name = |row: f32| Pos2::new(60.0, 34.0 + 152.0 * row + 13.0);
+        let wave = |row: f32| Pos2::new(500.0, 34.0 + 152.0 * (row + 0.5));
+        let go = |a: &mut App, from, to| {
+            drive(a, Modifiers::NONE, drag_from(from, to));
+            assert!(a.drag.is_none());
+        };
+        // the third onto the first
+        go(&mut a, name(2.0), wave(0.0));
+        assert_eq!(shown(&a, 0), [vec!["v(a)", "v(c)"], vec!["v(b)"]]);
+        // dropping on the waves neither zoomed nor set a cursor
+        assert_eq!(a.m.view, crate::model::View::fit(a.m.end));
+        assert_eq!(a.m.cursor_a, None);
+        // v(c), the second name of the first panel, to the right edge
+        go(&mut a, Pos2::new(60.0, 65.0), Pos2::new(960.0, 200.0));
+        assert_eq!(a.m.windows, 2);
+        assert_eq!(shown(&a, 0), [["v(a)"], ["v(b)"]]);
+        assert_eq!(shown(&a, 1), [["v(c)"]]);
+        // and back, below everything
+        go(&mut a, Pos2::new(560.0, 47.0), Pos2::new(300.0, 485.0));
+        assert_eq!(shown(&a, 0), [["v(a)"], ["v(b)"], ["v(c)"]]);
+        assert!(shown(&a, 1).is_empty() && a.m.windows == 2);
+        // let go outside the waves: nothing happens
+        let before = a.m.lanes.clone();
+        go(&mut a, name(0.0), Pos2::new(300.0, 499.0));
+        assert_eq!(a.m.lanes, before);
+    }
+
+    #[test]
+    fn a_click_selects_the_nearest_curve() {
+        let mut a = analog_app(&["v(a)", "v(c)", "i(d)"]);
+        a.m.merge_all(true);
+        assert_eq!(shown(&a, 0).len(), 1);
+        // v(a) is below v(c) everywhere; i(d) has its own scale
+        let mut at = |y: f32| {
+            let mut b = drag_from(Pos2::new(700.0, y), Pos2::new(700.0, y));
+            b.drain(2..7);
+            drive(&mut a, Modifiers::NONE, b);
+            a.m.selected.map(|i| a.m.lanes[i].name.clone())
+        };
+        assert_eq!(at(60.0).as_deref(), Some("v(c)"));
+        assert_eq!(at(480.0).as_deref(), Some("v(a)"));
+    }
+
+    #[test]
+    fn dragging_an_edge_resizes_the_panels() {
+        // 458 high below the ruler: the edge is at 34 + 229
+        let mut a = analog_app(&["v(a)", "v(b)", "bit"]);
+        let h = |a: &App| a.heights(&a.rows(0), 458.0);
+        assert_eq!(h(&a), [216.0, 216.0, ROW_H]);
+        let edge = |y: f32| Pos2::new(500.0, 34.0 + y);
+        drive(&mut a, Modifiers::NONE, drag_from(edge(216.0), edge(316.0)));
+        let got = h(&a);
+        assert!((got[0] - 316.0).abs() < 1.0, "{got:?}");
+        assert!((got[1] - 116.0).abs() < 1.0, "{got:?}");
+        assert_eq!(a.m.view, a.m.fit());
+        // the digital lane below the last panel grows upwards
+        let from = got[0] + got[1];
+        drive(
+            &mut a,
+            Modifiers::NONE,
+            drag_from(edge(from), edge(from - 20.0)),
+        );
+        assert!((h(&a)[0] - 316.0).abs() < 1.0, "{:?}", h(&a));
+        assert!((h(&a)[2] - 46.0).abs() < 1.0, "{:?}", h(&a));
+        // far past the end: both panels stay visible
+        let at = h(&a)[0];
+        drive(&mut a, Modifiers::NONE, drag_from(edge(at), edge(-100.0)));
+        assert!(h(&a)[0] >= 39.0, "{:?}", h(&a));
+    }
+
+    #[test]
+    fn many_windows_draw_and_close() {
+        let mut a = analog_app(&["v(a)", "v(b)", "v(c)", "i(d)", "bit"]);
+        for i in 0..4 {
+            a.m.place(0, None, i + 1);
+        }
+        assert_eq!(a.m.windows, 5);
+        drive(&mut a, Modifiers::NONE, vec![vec![]]);
+        // 984 x 484 at (8, 8): the close button of the first of 2 columns
+        let x = Pos2::new(8.0 + 984.0 / 2.0 - 11.0, 8.0 + 12.0);
+        let mut b = drag_from(x, x);
+        b.drain(2..7);
+        drive(&mut a, Modifiers::NONE, b);
+        assert_eq!(a.m.windows, 4);
     }
 }

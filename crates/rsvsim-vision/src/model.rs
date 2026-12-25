@@ -194,6 +194,27 @@ pub struct LaneCfg {
     /// A derived signal: its expression (`name` is then its own name).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expr: Option<String>,
+    /// Analog lanes of a window with the same number share one panel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel: Option<u32>,
+    /// The window it is in, counted from 0.
+    #[serde(default, skip_serializing_if = "is_first")]
+    pub window: usize,
+    /// Its height relative to the others (dragged at the row's edge).
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub size: f32,
+}
+
+fn is_first(window: &usize) -> bool {
+    *window == 0
+}
+
+fn one() -> f32 {
+    1.0
+}
+
+fn is_one(size: &f32) -> bool {
+    *size == 1.0
 }
 
 fn auto() -> String {
@@ -222,6 +243,43 @@ pub fn style_name(s: Style) -> &'static str {
     }
 }
 
+/// How the window draws the signals.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum Plots {
+    /// By each signal's values: real numbers as panels that fill the
+    /// window, logic as digital lanes.
+    #[default]
+    Auto,
+    /// Every signal with a number as an analog panel.
+    Analog,
+    /// Compact rows, as in a logic analyzer.
+    Digital,
+}
+
+impl Plots {
+    pub const ALL: [(Plots, &'static str, &'static str); 3] = [
+        (
+            Plots::Auto,
+            "Auto",
+            "By signal: voltages and currents as panels that fill the \
+             window, logic as digital lanes",
+        ),
+        (
+            Plots::Analog,
+            "Analog",
+            "Every signal as an analog panel; the panels fill the window",
+        ),
+        (Plots::Digital, "Digital", "Compact rows of a fixed height"),
+    ];
+
+    fn is_auto(&self) -> bool {
+        *self == Plots::Auto
+    }
+}
+
 /// What a session file holds.
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Session {
@@ -239,6 +297,11 @@ pub struct Session {
     /// A simulation log to show as markers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<PathBuf>,
+    /// How many windows, when more than one.
+    #[serde(default, skip_serializing_if = "is_first")]
+    pub windows: usize,
+    #[serde(default, skip_serializing_if = "Plots::is_auto")]
+    pub plots: Plots,
     #[serde(default, rename = "lane")]
     pub lanes: Vec<LaneCfg>,
 }
@@ -269,6 +332,23 @@ pub fn map_name(a: &str, b_names: &[String]) -> Option<String> {
     })
 }
 
+/// The whole run: an analog simulation that saved only its end (`.tran`
+/// with a start time) is shown from its first sample.
+fn fit(source: &Source, end: Zs) -> View {
+    let mut view = View::fit(end);
+    if let Source::Samples { sigs, .. } = source
+        && let Some(start) = sigs
+            .iter()
+            .filter(|s| s.linear)
+            .filter_map(|s| s.changes.first().map(|c| c.0))
+            .min()
+        && start < end
+    {
+        view.from = start as f64;
+    }
+    view
+}
+
 /// `wave.vcd` → `wave.vcd.vision.toml`: the session that opens with it.
 pub fn session_path(trace: &Path) -> PathBuf {
     let mut s = trace.as_os_str().to_owned();
@@ -296,17 +376,23 @@ pub struct Model {
     pub compare: Option<Compare>,
     pub markers: Vec<Marker>,
     pub log_path: Option<PathBuf>,
+    /// How many windows share the waveform area (and the time axis).
+    pub windows: usize,
+    /// The window new lanes go to.
+    pub active: usize,
+    pub plots: Plots,
 }
 
 impl Model {
     pub fn new(source: Source) -> Self {
         let names = source.names();
         let end = source.end();
+        let view = fit(&source, end);
         Model {
             tree: Scope::build(&names),
             names,
             end,
-            view: View::fit(end),
+            view,
             lanes: Vec::new(),
             sigs: HashMap::new(),
             cursor_a: None,
@@ -317,6 +403,9 @@ impl Model {
             compare: None,
             markers: Vec::new(),
             log_path: None,
+            windows: 1,
+            active: 0,
+            plots: Plots::Auto,
             source,
         }
     }
@@ -356,6 +445,11 @@ impl Model {
         }
         self.glitches.clear();
         self.sync_compare();
+    }
+
+    /// The view of the whole run.
+    pub fn fit(&self) -> View {
+        fit(&self.source, self.end)
     }
 
     /// Trace names plus derived lane names (what expressions may use).
@@ -413,6 +507,9 @@ impl Model {
                 color,
                 group: None,
                 expr: Some(text.to_string()),
+                panel: None,
+                window: self.active,
+                size: 1.0,
             });
         }
         self.glitches.remove(name);
@@ -461,18 +558,30 @@ impl Model {
         title: &str,
         cursors: &[(Zs, String)],
     ) -> Result<String, String> {
-        let lanes: Vec<plot::Lane> = self
-            .lanes
-            .iter()
-            .enumerate()
-            .filter_map(|(i, l)| {
-                Some(plot::Lane {
-                    label: l.name.clone(),
-                    sig: self.sigs.get(&l.name)?.clone(),
-                    style: self.style(i),
-                })
-            })
-            .collect();
+        let mut lanes: Vec<plot::Lane> = Vec::new();
+        for row in (0..self.windows).flat_map(|w| self.blocks(w)) {
+            let mut units = Units::default();
+            units.of(plot::unit_of(&self.lanes[row[0]].name));
+            let mut drawn = row.iter().filter_map(|i| {
+                let name = &self.lanes[*i].name;
+                Some((*i, name, self.sigs.get(name)?))
+            });
+            let Some((i, name, sig)) = drawn.next() else {
+                continue;
+            };
+            lanes.push(plot::Lane {
+                label: name.clone(),
+                sig: sig.clone(),
+                style: self.style(i),
+                with: drawn
+                    .map(|(_, name, sig)| plot::Overlay {
+                        label: name.clone(),
+                        sig: sig.clone(),
+                        axis: units.of(plot::unit_of(name)),
+                    })
+                    .collect(),
+            });
+        }
         if lanes.is_empty() {
             return Err("nothing to export: add signals first".into());
         }
@@ -670,6 +779,9 @@ impl Model {
                     color,
                     group: group.map(str::to_string),
                     expr: None,
+                    panel: None,
+                    window: self.active,
+                    size: 1.0,
                 });
             }
         }
@@ -687,19 +799,273 @@ impl Model {
         }
     }
 
+    /// Move lane `i`, with the panel it is in, past its neighbour.
     pub fn move_lane(&mut self, i: usize, up: bool) {
-        let j = if up { i.checked_sub(1) } else { Some(i + 1) };
-        if let Some(j) = j
-            && j < self.lanes.len()
+        let Some(window) = self.lanes.get(i).map(|l| l.window) else {
+            return;
+        };
+        let mut blocks = self.blocks(window);
+        let Some(k) = blocks.iter().position(|b| b.contains(&i)) else {
+            return;
+        };
+        let to = if up { k.checked_sub(1) } else { Some(k + 1) };
+        let Some(to) = to.filter(|t| *t < blocks.len()) else {
+            return;
+        };
+        blocks.swap(k, to);
+        let order: Vec<usize> = (0..self.windows)
+            .filter(|w| *w != window)
+            .flat_map(|w| self.blocks(w))
+            .chain(blocks)
+            .flatten()
+            .collect();
+        self.selected = order.iter().position(|o| *o == i);
+        self.lanes = order.iter().map(|o| self.lanes[*o].clone()).collect();
+    }
+
+    fn is_analog(&self, i: usize) -> bool {
+        self.style(i) == Style::Analog
+    }
+
+    /// Whether lane `i` can share a panel: a curve of real numbers. Logic
+    /// signals stay in rows of their own, unless shown as analog by hand.
+    pub fn can_merge(&self, i: usize) -> bool {
+        self.is_analog(i)
+            && self.lanes.get(i).is_some_and(|l| {
+                l.style == "analog"
+                    || self.sigs.get(&l.name).is_some_and(is_real)
+            })
+    }
+
+    /// The rows of a window, top to bottom: the lanes of a
+    /// shared analog panel together, every other lane alone.
+    pub fn blocks(&self, window: usize) -> Vec<Vec<usize>> {
+        let mut out: Vec<Vec<usize>> = Vec::new();
+        let mut at: HashMap<u32, usize> = HashMap::new();
+        for (i, l) in self.lanes.iter().enumerate() {
+            if l.window != window {
+                continue;
+            }
+            if let Some(p) = l.panel.filter(|_| self.can_merge(i)) {
+                if let Some(k) = at.get(&p) {
+                    out[*k].push(i);
+                    continue;
+                }
+                at.insert(p, out.len());
+            }
+            out.push(vec![i]);
+        }
+        out
+    }
+
+    /// The lanes drawn in the same panel as lane `i`, itself included.
+    pub fn panel_of(&self, i: usize) -> Vec<usize> {
+        let Some(l) = self.lanes.get(i) else {
+            return Vec::new();
+        };
+        self.blocks(l.window)
+            .into_iter()
+            .find(|b| b.contains(&i))
+            .unwrap_or_default()
+    }
+
+    /// Take lane `i` out of its panel and put it into a
+    /// window (one more than there are opens it): before or after the row of lane `next_to`, or at the end.
+    /// Returns its new index.
+    pub fn place(
+        &mut self,
+        i: usize,
+        next_to: Option<(usize, bool)>,
+        window: usize,
+    ) -> usize {
+        if i >= self.lanes.len() {
+            return i;
+        }
+        // the row's other lanes say where it is
+        let target = next_to.and_then(|(j, after)| {
+            let row: Vec<usize> =
+                self.panel_of(j).into_iter().filter(|k| *k != i).collect();
+            let k = if after { row.last() } else { row.first() };
+            k.map(|k| (*k, after))
+        });
+        if next_to.is_some() && target.is_none() {
+            return i; // next to itself
+        }
+        let mut lane = self.lanes.remove(i);
+        if lane.panel.is_some() {
+            lane.size = 1.0;
+        }
+        lane.panel = None;
+        lane.window = window.min(self.windows);
+        let at = match target {
+            Some((j, after)) => {
+                let j = if j > i { j - 1 } else { j };
+                lane.group = self.lanes[j].group.clone();
+                j + usize::from(after)
+            }
+            None => {
+                lane.group = None;
+                self.lanes.len()
+            }
+        };
+        self.lanes.insert(at, lane);
+        self.selected = Some(at);
+        self.windows = self.windows.max(window.min(self.windows) + 1);
+        at
+    }
+
+    /// Draw analog lane `i` in the panel of analog lane `j`. Returns lane
+    /// `i`'s new index.
+    pub fn merge(&mut self, i: usize, j: usize) -> usize {
+        let n = self.lanes.len();
+        if i >= n
+            || j >= n
+            || !self.can_merge(i)
+            || !self.can_merge(j)
+            || self.panel_of(j).contains(&i)
         {
-            self.lanes.swap(i, j);
-            self.selected = Some(j);
+            return i;
+        }
+        let id = self.lanes[j].panel.unwrap_or_else(|| self.new_panel());
+        self.lanes[j].panel = Some(id);
+        let size = self.lanes[j].size;
+        let used: Vec<usize> = self
+            .panel_of(j)
+            .iter()
+            .map(|k| self.lanes[*k].color)
+            .collect();
+        let at = self.place(i, Some((j, true)), self.lanes[j].window);
+        self.lanes[at].panel = Some(id);
+        self.lanes[at].size = size;
+        // curves of one panel must differ in colour
+        if used.contains(&self.lanes[at].color)
+            && let Some(c) = (0..PALETTE_LEN).find(|c| !used.contains(c))
+        {
+            self.lanes[at].color = c;
+        }
+        at
+    }
+
+    /// Whether the file's signal `name` is drawn as a curve (loads it).
+    pub fn analog_signal(&mut self, name: &str) -> bool {
+        self.load_missing(&[name.to_string()]);
+        self.sigs.get(name).is_some_and(is_real)
+    }
+
+    fn new_panel(&self) -> u32 {
+        self.lanes
+            .iter()
+            .filter_map(|l| l.panel)
+            .max()
+            .map_or(1, |p| p.saturating_add(1))
+    }
+
+    /// Give lane `i` its own panel, below the one it was in.
+    pub fn split(&mut self, i: usize) -> usize {
+        let Some(l) = self.lanes.get(i) else {
+            return i;
+        };
+        self.place(i, Some((i, true)), l.window)
+    }
+
+    /// The analog lane shown above lane `i`'s panel.
+    pub fn analog_above(&self, i: usize) -> Option<usize> {
+        let blocks = self.blocks(self.lanes.get(i)?.window);
+        let k = blocks.iter().position(|b| b.contains(&i))?;
+        blocks[..k]
+            .iter()
+            .rev()
+            .map(|b| b[0])
+            .find(|j| self.can_merge(*j))
+    }
+
+    /// All analog lanes of each window in one panel, or each in its own.
+    pub fn merge_all(&mut self, together: bool) {
+        for l in &mut self.lanes {
+            l.panel = None;
+        }
+        if !together {
+            return;
+        }
+        for window in 0..self.windows {
+            let names: Vec<usize> = self
+                .blocks(window)
+                .into_iter()
+                .flatten()
+                .filter(|i| self.can_merge(*i))
+                .collect();
+            // merging moves a lane up, behind the ones already merged, so
+            // the lanes still to come keep their places
+            if let Some((first, rest)) = names.split_first() {
+                for i in rest {
+                    self.merge(*i, *first);
+                }
+            }
+        }
+        self.selected = None;
+    }
+
+    /// The most windows there can be.
+    pub const MAX_WINDOWS: usize = 16;
+
+    /// Open another window, empty and ready for new lanes.
+    pub fn add_window(&mut self) {
+        if self.windows < Self::MAX_WINDOWS {
+            self.active = self.windows;
+            self.windows += 1;
+        }
+    }
+
+    /// Close window `w`; its lanes go to the one before it (or after the
+    /// first).
+    pub fn close_window(&mut self, w: usize) {
+        if self.windows < 2 || w >= self.windows {
+            return;
+        }
+        let w = w.max(1);
+        let shift = self.new_panel();
+        for l in self.lanes.iter_mut().filter(|l| l.window >= w) {
+            if l.window == w {
+                // not into a panel of the same number there
+                l.panel = l.panel.map(|p| p.saturating_add(shift));
+            }
+            l.window -= 1;
+        }
+        self.windows -= 1;
+        if self.active >= w {
+            self.active -= 1;
+        }
+    }
+
+    /// The height of a row relative to the others.
+    pub fn size(&self, row: &[usize]) -> f32 {
+        // a session file can hold anything
+        let s = row.first().map_or(1.0, |i| self.lanes[*i].size);
+        if s.is_finite() {
+            s.clamp(0.05, 50.0)
+        } else {
+            1.0
+        }
+    }
+
+    pub fn set_size(&mut self, row: &[usize], size: f32) {
+        for i in row {
+            self.lanes[*i].size = size;
         }
     }
 
     pub fn style(&self, i: usize) -> Style {
         let l = &self.lanes[i];
         match self.sigs.get(&l.name) {
+            Some(s) if self.plots == Plots::Analog && l.style == "auto" => {
+                // (a few changes tell; long all-x or text signals are rare)
+                let number =
+                    s.changes.iter().take(100).any(|c| c.1.as_f64().is_some());
+                resolve_style(
+                    s,
+                    if number { Style::Analog } else { Style::Auto },
+                )
+            }
             Some(s) => resolve_style(s, style_of(&l.style)),
             None => Style::Hex,
         }
@@ -711,13 +1077,13 @@ impl Model {
         let Some(sig) = self.sigs.get(&l.name) else {
             return String::new();
         };
-        show_value(sig.at(t), self.style(i))
+        lane_value(sig, t, self.style(i))
     }
 
     /// The compared file's value of lane `i` at `t`.
     pub fn b_value_text(&self, i: usize, t: Zs) -> Option<String> {
         let sig = self.compare.as_ref()?.sigs.get(&self.lanes.get(i)?.name)?;
-        Some(show_value(sig.at(t), self.style(i)))
+        Some(lane_value(sig, t, self.style(i)))
     }
 
     /// The change of lane `i` nearest to `t`, if within `tol` zs.
@@ -764,6 +1130,8 @@ impl Model {
             cursor_b: self.cursor_b.map(|t| t as f64),
             compare: self.compare.as_ref().map(|c| c.path.clone()),
             log: self.log_path.clone(),
+            windows: if self.windows > 1 { self.windows } else { 0 },
+            plots: self.plots,
             lanes: self.lanes.clone(),
         }
     }
@@ -774,6 +1142,9 @@ impl Model {
         self.lanes.clear();
         self.selected = None;
         self.glitches.clear();
+        self.windows = 1; // while the lanes are added
+        self.active = 0;
+        self.plots = s.plots;
         let mut problems = Vec::new();
         let mut missing = Vec::new();
         for l in &s.lanes {
@@ -792,8 +1163,14 @@ impl Model {
                 last.style = l.style.clone();
                 last.color = l.color % PALETTE_LEN;
                 last.group = l.group.clone();
+                last.panel = l.panel;
+                last.window = l.window.min(Self::MAX_WINDOWS - 1);
+                last.size = l.size;
             }
         }
+        let used = self.lanes.iter().map(|l| l.window + 1).max();
+        self.windows =
+            s.windows.clamp(1, Self::MAX_WINDOWS).max(used.unwrap_or(1));
         if !missing.is_empty() {
             problems
                 .insert(0, format!("not in this file: {}", missing.join(", ")));
@@ -833,6 +1210,46 @@ impl Model {
     }
 }
 
+/// `sig` at `t` as a lane in `style` shows it: analog values rounded, with
+/// their unit, on the drawn line between two samples.
+pub fn lane_value(sig: &Sig, t: Zs, style: Style) -> String {
+    if style == Style::Analog
+        && let Some(Val::Real(_)) = sig.at(t)
+        && let Some(v) = plot::value_at(sig, t)
+    {
+        return match plot::unit_of(&sig.name) {
+            // "500 m" would read as metres
+            "" => plot::short_num(v),
+            unit => rsvsim_wave::xy::si(v, unit),
+        };
+    }
+    show_value(sig.at(t), style)
+}
+
+/// Real numbers (a voltage, a current), not logic values.
+fn is_real(sig: &Sig) -> bool {
+    sig.linear || matches!(sig.changes.first(), Some((_, Val::Real(_))))
+}
+
+/// The units in a panel, in order: each has an axis of its own, and curves
+/// of the same unit share it.
+#[derive(Default)]
+pub struct Units(Vec<String>);
+
+impl Units {
+    /// The axis for `unit` (0 is the left one).
+    pub fn of(&mut self, unit: &str) -> usize {
+        self.0.iter().position(|u| u == unit).unwrap_or_else(|| {
+            self.0.push(unit.to_string());
+            self.0.len() - 1
+        })
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+
 /// A value as a lane in `style` shows it.
 pub fn show_value(v: Option<&Val>, style: Style) -> String {
     match v {
@@ -846,6 +1263,64 @@ pub fn show_value(v: Option<&Val>, style: Style) -> String {
             s => radix_text(v, s),
         },
     }
+}
+
+/// An axis for values from `lo` to `hi`: rounded out to whole steps, with
+/// about `n` of them. Returns its ends and ticks.
+pub fn y_axis(mut lo: f64, mut hi: f64, n: usize) -> (f64, f64, Vec<f64>) {
+    let size = lo.abs().max(hi.abs());
+    if hi - lo <= size * 1e-6 {
+        // constant but for rounding errors
+        let d = (size * 0.1).max(1e-15);
+        (lo, hi) = (lo - d, hi + d);
+    }
+    let t = rsvsim_wave::xy::nice_ticks(lo, hi, n);
+    let step = match t[..] {
+        [a, b, ..] => b - a,
+        _ => (hi - lo) / 2.0,
+    };
+    let a = (lo / step + 1e-9).floor();
+    let b = (hi / step - 1e-9).ceil();
+    let ticks = (0..=(b - a) as usize)
+        .map(|k| (a + k as f64) * step)
+        .collect();
+    (a * step, b * step, ticks)
+}
+
+/// A tick's label: all ticks of an axis have the same unit prefix and as
+/// many decimals as its step needs.
+pub fn tick_text(v: f64, ticks: &[f64], unit: &str) -> String {
+    let size = ticks.iter().fold(0.0, |m: f64, t| m.max(t.abs()));
+    let step = match ticks {
+        [a, b, ..] => b - a,
+        _ => size,
+    };
+    let (scale, prefix) = [
+        (1e12, "T"),
+        (1e9, "G"),
+        (1e6, "M"),
+        (1e3, "k"),
+        (1.0, ""),
+        (1e-3, "m"),
+        (1e-6, "µ"),
+        (1e-9, "n"),
+        (1e-12, "p"),
+        (1e-15, "f"),
+    ]
+    .into_iter()
+    .find(|(s, _)| size >= *s * 0.9995)
+    .filter(|_| !unit.is_empty() || !(1e-2..1e6).contains(&size))
+    .unwrap_or((1.0, ""));
+    let decimals = (-(step / scale).log10() - 1e-6).ceil().clamp(0.0, 7.0);
+    let n = v / scale;
+    let n = if n.abs() < step / scale * 1e-6 {
+        0.0
+    } else {
+        n
+    };
+    let unit = format!("{prefix}{unit}");
+    let gap = if unit.is_empty() { "" } else { " " };
+    format!("{n:.*}{gap}{unit}", decimals as usize)
 }
 
 /// How many lane colours the window has.
@@ -936,7 +1411,7 @@ mod tests {
         m.add(&["a".into()], None);
         assert_eq!(m.lanes.len(), 2, "no duplicates");
         assert_eq!(m.style(0), Style::Analog);
-        assert_eq!(m.value_text(1, 25 * NS), "2");
+        assert_eq!(m.value_text(1, 25 * NS), "2.5");
         assert_eq!(m.snap(0, 9.0 * NS as f64, 2.0 * NS as f64), Some(10 * NS));
         assert_eq!(m.snap(0, 15.0 * NS as f64, 2.0 * NS as f64), None);
         assert_eq!(m.edge(0, 10 * NS, true), Some(20 * NS));
@@ -973,6 +1448,9 @@ mod tests {
             color: 0,
             group: None,
             expr: None,
+            panel: None,
+            window: 0,
+            size: 1.0,
         });
         let mut m2 = csv_model();
         assert_eq!(m2.apply(&s), ["not in this file: gone"]);
@@ -1098,11 +1576,175 @@ mod tests {
             color: 0,
             group: None,
             expr: Some("q +".into()),
+            panel: None,
+            window: 0,
+            size: 1.0,
         });
         let problems = m2.apply(&bad);
         assert_eq!(problems.len(), 2, "{problems:?}");
         assert!(
             problems[0].starts_with("oops:") && problems[1].starts_with("log:")
         );
+    }
+
+    fn four() -> Model {
+        let sigs = rsvsim_wave::csv::parse(
+            "time_ns,a,b,c,d\n0,0,1,2,3\n10,1,2,3,4\n",
+            NS,
+        )
+        .unwrap();
+        let mut m = Model::new(Source::Samples {
+            path: "t.csv".into(),
+            sigs,
+        });
+        let names = m.names.clone();
+        m.add(&names, None);
+        m
+    }
+
+    fn rows(m: &Model, window: usize) -> String {
+        let row = |b: &Vec<usize>| {
+            b.iter()
+                .map(|i| m.lanes[*i].name.as_str())
+                .collect::<String>()
+        };
+        let all: Vec<String> = m.blocks(window).iter().map(row).collect();
+        all.join(" ")
+    }
+
+    #[test]
+    fn panels_merge_split_and_move() {
+        let mut m = four();
+        assert_eq!(rows(&m, 0), "a b c d");
+        assert_eq!(m.merge(3, 0), 1); // d to a
+        assert_eq!(rows(&m, 0), "ad b c");
+        assert_eq!(m.merge(1, 0), 1); // already there
+        m.move_lane(0, false);
+        assert_eq!(rows(&m, 0), "b ad c");
+        assert_eq!(m.selected, Some(1));
+        assert_eq!(m.analog_above(3), Some(1));
+        m.split(1); // a
+        assert_eq!(rows(&m, 0), "b d a c");
+        m.split(1); // d was alone
+        assert_eq!(rows(&m, 0), "b d a c");
+        m.merge_all(true);
+        assert_eq!(rows(&m, 0), "bdac");
+        // a lane shown as digital leaves the panel, and comes back
+        m.lanes[1].style = "hex".into();
+        assert_eq!(rows(&m, 0), "bac d");
+        m.lanes[1].style = "auto".into();
+        assert_eq!(rows(&m, 0), "bdac");
+        m.merge_all(false);
+        assert_eq!(rows(&m, 0), "b d a c");
+    }
+
+    #[test]
+    fn merged_curves_differ_in_colour() {
+        let mut m = four();
+        m.lanes[1].color = 0;
+        let i = m.merge(1, 0);
+        assert_ne!(m.lanes[i].color, m.lanes[0].color);
+    }
+
+    #[test]
+    fn two_windows_and_their_session() {
+        let mut m = four();
+        m.merge(1, 0);
+        let i = m.place(2, None, 1);
+        let j = m.place(2, None, 1);
+        assert_eq!((i, j), (3, 3));
+        m.merge(3, 2);
+        assert_eq!(m.windows, 2);
+        m.set_size(&[2, 3], 2.5);
+        assert_eq!((rows(&m, 0), rows(&m, 1)), ("ab".into(), "cd".into()));
+        // both windows of the exported plot
+        let svg = m.export_svg(800).unwrap();
+        assert_eq!(svg.matches("class=\"analog\"").count(), 4);
+        assert_eq!(svg.matches("class=\"lane\"").count(), 2);
+
+        m.plots = Plots::Digital;
+        let text = toml::to_string_pretty(&m.session()).unwrap();
+        let mut n = four();
+        assert!(n.apply(&toml::from_str(&text).unwrap()).is_empty());
+        assert_eq!((rows(&n, 0), rows(&n, 1)), ("ab".into(), "cd".into()));
+        assert!(n.windows == 2 && n.plots == Plots::Digital);
+        assert_eq!(n.size(&[2, 3]), 2.5);
+        // one window again: the panels stay apart
+        n.close_window(0);
+        assert_eq!((rows(&n, 0), rows(&n, 1)), ("ab cd".into(), "".into()));
+    }
+
+    #[test]
+    fn fit_starts_at_the_first_sample() {
+        let sigs =
+            rsvsim_wave::csv::parse("time_ns,a\n90,0\n100,1\n", NS).unwrap();
+        let m = Model::new(Source::Samples {
+            path: "t.csv".into(),
+            sigs,
+        });
+        assert_eq!(m.fit(), m.view);
+        assert_eq!((m.view.from, m.view.to), (90e12, 100e12));
+    }
+
+    #[test]
+    fn axis_ticks() {
+        let (lo, hi, t) = y_axis(0.36, 0.91, 6);
+        assert_eq!((lo, t.len()), (t[0], 8));
+        assert!(lo <= 0.36 && hi >= 0.91);
+        assert_eq!(tick_text(t[0], &t, "V"), "0.3 V");
+        let (_, _, t) = y_axis(-2e-6, 5e-6, 4);
+        assert_eq!(tick_text(0.0, &t, "A"), "0 µA");
+        // a constant with rounding noise
+        let (lo, hi, t) = y_axis(1.2, 1.2 + 1e-15, 5);
+        assert!(lo < 1.2 && hi > 1.2 && t.len() < 12, "{t:?}");
+        let (lo, hi, _) = y_axis(0.0, 0.0, 5);
+        assert!(lo < hi);
+    }
+
+    #[test]
+    fn analog_values_lie_on_the_curve() {
+        let mut m = four();
+        assert_eq!(m.value_text(0, 5 * NS), "0.5");
+        m.lanes[0].style = "hex".into();
+        assert_eq!(m.value_text(0, 5 * NS), "0");
+    }
+
+    #[test]
+    fn windows_open_and_close() {
+        let mut m = four();
+        m.place(3, None, 1); // d
+        m.add_window();
+        assert_eq!((m.windows, m.active), (3, 2));
+        m.add_styled(&["d".into()], None, "hex"); // into the new window
+        m.place(2, None, 2); // c
+        let all =
+            |m: &Model| (0..m.windows).map(|w| rows(m, w)).collect::<Vec<_>>();
+        assert_eq!(all(&m), ["a b", "d", "d c"]);
+        m.close_window(1);
+        assert_eq!(all(&m), ["a b d", "d c"]);
+        assert_eq!(m.active, 1);
+        m.close_window(0);
+        assert_eq!(all(&m).len(), 1);
+        m.close_window(0); // the last one stays
+        assert_eq!(m.windows, 1);
+        for _ in 0..20 {
+            m.add_window();
+        }
+        assert_eq!(m.windows, Model::MAX_WINDOWS);
+    }
+
+    #[test]
+    fn logic_signals_never_merge() {
+        let mut m = four();
+        for name in ["a", "c"] {
+            let sig = m.sigs.get_mut(name).unwrap();
+            sig.linear = false;
+            sig.changes = vec![(0, Val::Bits("1".into()))];
+        }
+        m.plots = Plots::Analog;
+        m.merge_all(true);
+        assert_eq!(rows(&m, 0), "a bd c");
+        assert_eq!(m.merge(0, 1), 0);
+        assert_eq!(rows(&m, 0), "a bd c");
     }
 }

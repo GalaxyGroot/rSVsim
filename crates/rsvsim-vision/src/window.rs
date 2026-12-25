@@ -220,3 +220,214 @@ pub fn host(
         }
     });
 }
+
+/// What a drag of a signal is doing this frame.
+pub enum Drag {
+    Over(egui::Pos2),
+    Dropped(egui::Pos2),
+    /// Cancelled with Esc, or the button is no longer down.
+    Ended,
+}
+
+pub fn dragging(ui: &egui::Ui) -> Drag {
+    ui.input(|i| match i.pointer.latest_pos() {
+        Some(_) if i.key_pressed(egui::Key::Escape) => Drag::Ended,
+        Some(pos) if i.pointer.primary_released() => Drag::Dropped(pos),
+        Some(pos) if i.pointer.primary_down() => Drag::Over(pos),
+        _ => Drag::Ended,
+    })
+}
+
+/// The dragged signal's name at the pointer with what a drop does, and the
+/// place it would go to.
+pub fn show_drag(
+    ui: &egui::Ui,
+    pos: egui::Pos2,
+    name: &str,
+    what: Option<String>,
+    mark: Option<egui::Rect>,
+) {
+    use egui::{CornerRadius, Stroke, StrokeKind, Vec2};
+    let p = crate::theme::p();
+    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    let painter = ui.ctx().layer_painter(egui::LayerId::new(
+        egui::Order::Tooltip,
+        ui.id().with("drag"),
+    ));
+    let c = p.cursor_b;
+    if let Some(mark) = mark {
+        painter.rect(
+            mark.shrink(1.0),
+            CornerRadius::ZERO,
+            c.gamma_multiply(0.18),
+            Stroke::new(2.0_f32, c),
+            StrokeKind::Inside,
+        );
+    }
+    let text = match what {
+        Some(w) => format!("{name}: {w}"),
+        None => name.to_string(),
+    };
+    let galley =
+        painter.layout_no_wrap(text, egui::FontId::proportional(13.0), p.text);
+    // stays inside the window
+    let edge = ui.ctx().content_rect().right() - galley.size().x - 10.0;
+    let at = (pos + Vec2::splat(14.0)).min(egui::Pos2::new(edge, f32::MAX));
+    painter.rect(
+        egui::Rect::from_min_size(at, galley.size()).expand(5.0),
+        CornerRadius::same(3),
+        p.ruler,
+        Stroke::new(1.0_f32, c),
+        StrokeKind::Outside,
+    );
+    painter.galley(at, galley, p.text);
+    ui.ctx().request_repaint();
+}
+
+/// The cells for `n` windows in `area`, all of the same size: one window
+/// fills it, more go in two columns. With an odd number of them the last
+/// cell stays empty, so there can be one more cell than windows.
+pub fn tiles(area: egui::Rect, n: usize) -> Vec<egui::Rect> {
+    let cols = n.clamp(1, 2);
+    let rows = n.max(1).div_ceil(cols);
+    let size =
+        egui::vec2(area.width() / cols as f32, area.height() / rows as f32);
+    (0..rows * cols)
+        .map(|i| {
+            let at = egui::vec2(
+                (i % cols) as f32 * size.x,
+                (i / cols) as f32 * size.y,
+            );
+            egui::Rect::from_min_size(area.min + at, size)
+        })
+        .collect()
+}
+
+/// The empty cell after the windows.
+pub fn empty_cell(ui: &egui::Ui, cell: egui::Rect) {
+    let p = crate::theme::p();
+    let r = cell.shrink(1.0);
+    ui.painter().rect_filled(r, egui::CornerRadius::ZERO, p.bg);
+    ui.painter().text(
+        r.center(),
+        egui::Align2::CENTER_CENTER,
+        "drag a signal here for another window",
+        egui::FontId::proportional(13.0),
+        p.dim,
+    );
+}
+
+/// The cross in a window's corner. Returns whether it was clicked.
+pub fn close_button(ui: &egui::Ui, id: egui::Id, window: egui::Rect) -> bool {
+    let r = egui::Rect::from_min_size(
+        window.right_top() + egui::vec2(-19.0, 4.0),
+        egui::vec2(16.0, 16.0),
+    );
+    let resp = ui
+        .interact(r, id, egui::Sense::click())
+        .on_hover_text("Close this window (its signals move to the next one)");
+    let p = crate::theme::p();
+    if resp.hovered() {
+        ui.painter()
+            .rect_filled(r, egui::CornerRadius::same(3), p.selected);
+    }
+    let c = r.center();
+    for d in [egui::vec2(3.5, 3.5), egui::vec2(3.5, -3.5)] {
+        ui.painter()
+            .line_segment([c - d, c + d], egui::Stroke::new(1.5_f32, p.dim));
+    }
+    resp.clicked()
+}
+
+/// What the mouse does at the lower edge of a row.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Edge {
+    /// Dragged this far from where the edge is drawn.
+    Moved(f32),
+    /// Double-clicked: back to equal heights.
+    Reset,
+}
+
+/// The lower edge of `row`, which can be dragged.
+pub fn edge(
+    ui: &egui::Ui,
+    id: egui::Id,
+    row: egui::Rect,
+    clip: egui::Rect,
+) -> Option<Edge> {
+    let y = row.bottom();
+    let strip = egui::Rect::from_x_y_ranges(row.x_range(), y - 3.0..=y + 3.0)
+        .intersect(clip);
+    if !strip.is_positive() {
+        return None;
+    }
+    let resp = ui
+        .interact(strip, id, egui::Sense::click_and_drag())
+        .on_hover_and_drag_cursor(egui::CursorIcon::ResizeVertical);
+    if resp.hovered() || resp.dragged() {
+        ui.painter().with_clip_rect(clip).hline(
+            row.x_range(),
+            y,
+            egui::Stroke::new(2.0_f32, crate::theme::p().cursor_b),
+        );
+    }
+    if resp.double_clicked() {
+        return Some(Edge::Reset);
+    }
+    let pos = resp.interact_pointer_pos().filter(|_| resp.dragged())?;
+    Some(Edge::Moved(pos.y - y))
+}
+
+/// Move the edge between two rows of heights `a` and `b` by `d`: their new
+/// relative sizes, with the same sum. Neither gets lower than `min`.
+pub fn resize(
+    (a, size_a, min_a): (f32, f32, f32),
+    (b, size_b, min_b): (f32, f32, f32),
+    d: f32,
+) -> (f32, f32) {
+    let sum = size_a + size_b;
+    let low = min_a.min(a);
+    let high = (a + b - min_b.min(b)).max(low);
+    let f = (a + d).clamp(low, high) / (a + b).max(1.0);
+    (sum * f, sum * (1.0 - f))
+}
+
+#[cfg(test)]
+mod tile_tests {
+    use super::*;
+
+    #[test]
+    fn tiles_cover_the_area() {
+        let area = egui::Rect::from_min_size(
+            egui::pos2(10.0, 20.0),
+            egui::vec2(600.0, 400.0),
+        );
+        for (n, cols, rows) in [
+            (1, 1, 1),
+            (2, 2, 1),
+            (3, 2, 2),
+            (4, 2, 2),
+            (7, 2, 4),
+            (8, 2, 4),
+        ] {
+            let t = tiles(area, n);
+            assert_eq!(t.len(), cols * rows);
+            for r in &t {
+                assert_eq!(r.width(), 600.0 / cols as f32, "{n}");
+                assert_eq!(r.height(), 400.0 / rows as f32, "{n}");
+            }
+        }
+        assert_eq!(tiles(area, 2)[1].min, egui::pos2(310.0, 20.0));
+        assert_eq!(tiles(area, 3)[2].min, egui::pos2(10.0, 220.0));
+    }
+
+    #[test]
+    fn resizing_keeps_the_sum_and_the_minimum() {
+        let row = (100.0, 1.0, 40.0);
+        assert_eq!(resize(row, row, 50.0), (1.5, 0.5));
+        for (d, a) in [(500.0, 1.6), (-500.0, 0.4)] {
+            let (x, y) = resize(row, row, d);
+            assert!((x - a).abs() < 1e-3 && (x + y - 2.0).abs() < 1e-3);
+        }
+    }
+}

@@ -96,6 +96,17 @@ pub struct Lane {
     pub label: String,
     pub sig: Sig,
     pub style: Style,
+    /// More curves in an analog lane.
+    pub with: Vec<Overlay>,
+}
+
+/// Another curve in an analog lane.
+pub struct Overlay {
+    pub label: String,
+    pub sig: Sig,
+    /// Its scale: 0 is the lane's own, labelled at the left; the others
+    /// (other units) are labelled at the right.
+    pub axis: usize,
 }
 
 impl Lane {
@@ -214,6 +225,66 @@ pub fn segments(sig: &Sig, from: Zs, to: Zs) -> Vec<(Zs, Zs, Option<&Val>)> {
     out
 }
 
+/// The unit a SPICE name implies: `v(out)` is in V; `i(v1)`,
+/// `v1#branch` and `@m1[id]` in A. Empty for other names.
+pub fn unit_of(name: &str) -> &'static str {
+    let n = name.trim().to_ascii_lowercase();
+    if n.starts_with("v(") {
+        "V"
+    } else if n.starts_with("i(")
+        || n.ends_with("#branch")
+        || (n.starts_with('@') && n.contains("[i"))
+    {
+        "A"
+    } else {
+        ""
+    }
+}
+
+/// The number `sig` has at `t`: between two samples of a continuous signal
+/// a point on the straight line that joins them.
+pub fn value_at(sig: &Sig, t: Zs) -> Option<f64> {
+    let k = sig.changes.partition_point(|(ct, _)| *ct <= t);
+    let (t0, v0) = sig.changes.get(k.checked_sub(1)?)?;
+    let v0 = v0.as_f64()?;
+    if sig.linear
+        && let Some((t1, v1)) = sig.changes.get(k)
+        && let Some(v1) = v1.as_f64()
+        && v0 != v1
+    {
+        return Some(v0 + (v1 - v0) * ((t - t0) as f64 / (t1 - t0) as f64));
+    }
+    Some(v0)
+}
+
+/// The corners of `sig`'s analog curve in `[from, to]`: steps, or for a
+/// continuous signal the samples and the two ends of the window.
+pub fn curve(sig: &Sig, from: Zs, to: Zs) -> Vec<(Zs, f64)> {
+    let mut out = Vec::new();
+    let segs = segments(sig, from, to);
+    let last = segs.len().saturating_sub(1);
+    for (k, (t0, t1, v)) in segs.iter().enumerate() {
+        let Some(n) = v.and_then(Val::as_f64) else {
+            continue;
+        };
+        if sig.linear {
+            let n = if k == 0 {
+                value_at(sig, *t0).unwrap_or(n)
+            } else {
+                n
+            };
+            out.push((*t0, n));
+            if k == last {
+                out.push((*t1, value_at(sig, *t1).unwrap_or(n)));
+            }
+        } else {
+            out.push((*t0, n));
+            out.push((*t1, n));
+        }
+    }
+    out
+}
+
 struct Geo {
     from: Zs,
     span: f64,
@@ -254,7 +325,8 @@ pub fn svg(lanes: &[Lane], o: &Options) -> String {
         .iter()
         .map(|l| {
             if l.kind() == Style::Analog {
-                ANALOG_H
+                // a merged panel names every curve
+                ANALOG_H.max(30.0 + 16.0 * l.with.len() as f64)
             } else {
                 ROW_H
             }
@@ -296,11 +368,25 @@ pub fn svg(lanes: &[Lane], o: &Options) -> String {
     let mut y = TOP;
     for (lane, h) in lanes.iter().zip(&heights) {
         s.push_str(&format!(
-            "<g class=\"lane\" data-signal=\"{}\">\n<text x=\"10\" y=\"{:.1}\" fill=\"{C_TEXT}\">{}</text>\n",
-            esc(&lane.sig.name),
-            y + h / 2.0 + 4.0,
-            esc(&clip(&lane.label, ((LABEL_W - 20.0) / CHAR_W) as usize))
+            "<g class=\"lane\" data-signal=\"{}\">\n",
+            esc(&lane.sig.name)
         ));
+        let labels = std::iter::once(&lane.label)
+            .chain(lane.with.iter().map(|w| &w.label));
+        let first = y + h / 2.0 + 4.0 - 8.0 * lane.with.len() as f64;
+        for (k, label) in labels.enumerate() {
+            // in a merged panel the names have their curves' colours
+            let fill = if lane.with.is_empty() {
+                C_TEXT
+            } else {
+                curve_color(k)
+            };
+            s.push_str(&format!(
+                "<text x=\"10\" y=\"{:.1}\" fill=\"{fill}\">{}</text>\n",
+                first + 16.0 * k as f64,
+                esc(&clip(label, ((LABEL_W - 20.0) / CHAR_W) as usize))
+            ));
+        }
         match lane.kind() {
             Style::Analog => analog(&mut s, lane, &g, o.from, to, y, *h),
             Style::Digital => digital(&mut s, lane, &g, o.from, to, y, *h),
@@ -542,65 +628,80 @@ fn analog(
     y: f64,
     h: f64,
 ) {
-    let segs = segments(&lane.sig, from, to);
-    let vals: Vec<f64> = segs
-        .iter()
-        .filter_map(|(_, _, v)| v.and_then(Val::as_f64))
-        .collect();
-    let (mut lo, mut hi) = vals
-        .iter()
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| {
-            (a.min(*v), b.max(*v))
-        });
-    if !lo.is_finite() {
-        return;
-    }
-    if hi - lo < 1e-30 {
-        lo -= 1.0;
-        hi += 1.0;
-    }
     let (top, bot) = (y + 6.0, y + h - 6.0);
-    let vy = |v: f64| bot - (v - lo) / (hi - lo) * (bot - top);
-    for (v, yy) in [(hi, top), (lo, bot)] {
-        s.push_str(&format!(
-            "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"end\" fill=\"#57606a\" font-size=\"10\">{}</text>\
-             <line x1=\"{LABEL_W}\" y1=\"{yy:.1}\" x2=\"{:.1}\" y2=\"{yy:.1}\" stroke=\"{C_GRID}\" stroke-dasharray=\"3,3\"/>\n",
-            LABEL_W - 6.0,
-            yy + 3.0,
-            short_num(v),
-            g.x(to)
-        ));
-    }
-    // points: steps for sampled-and-held values, straight lines for CSV
-    let mut pts: Vec<(f64, f64)> = Vec::new();
-    for (t0, t1, v) in &segs {
-        let Some(n) = v.and_then(Val::as_f64) else {
+    let curves: Vec<(usize, Vec<(Zs, f64)>)> =
+        std::iter::once((0, curve(&lane.sig, from, to)))
+            .chain(lane.with.iter().map(|w| (w.axis, curve(&w.sig, from, to))))
+            .collect();
+    for axis in 0..=curves.iter().map(|c| c.0).max().unwrap_or(0) {
+        let Some((lo, hi)) = value_range(
+            curves.iter().filter(|c| c.0 == axis).flat_map(|c| &c.1),
+        ) else {
             continue;
         };
-        let (x0, x1, yy) = (g.x(*t0), g.x(*t1), vy(n));
-        if lane.sig.linear {
-            pts.push((x0, yy));
-        } else {
-            pts.push((x0, yy));
-            pts.push((x1, yy));
+        for (v, yy) in [(hi, top), (lo, bot)] {
+            let x = match axis {
+                0 => LABEL_W - 6.0,
+                k => g.x(to) - 4.0 - 60.0 * (k - 1) as f64,
+            };
+            s.push_str(&format!(
+                "<text x=\"{x:.1}\" y=\"{:.1}\" text-anchor=\"end\" fill=\"#57606a\" font-size=\"10\">{}</text>",
+                yy + 3.0,
+                short_num(v),
+            ));
+            if axis == 0 {
+                s.push_str(&format!(
+                    "<line x1=\"{LABEL_W}\" y1=\"{yy:.1}\" x2=\"{:.1}\" y2=\"{yy:.1}\" stroke=\"{C_GRID}\" stroke-dasharray=\"3,3\"/>",
+                    g.x(to)
+                ));
+            }
+            s.push('\n');
         }
-        if lane.sig.linear && *t1 == to {
-            // the last sample holds to the end of the window only if it is
-            // the last sample of the file
-            pts.push((x1, yy));
+        let vy = |v: f64| bot - (v - lo) / (hi - lo) * (bot - top);
+        for (k, (_, c)) in
+            curves.iter().enumerate().filter(|(_, c)| c.0 == axis)
+        {
+            let pts: Vec<(f64, f64)> =
+                c.iter().map(|(t, v)| (g.x(*t), vy(*v))).collect();
+            let mut d = String::new();
+            for (i, (x, yy)) in decimate(&pts).iter().enumerate() {
+                d.push_str(&format!(
+                    "{}{x:.1},{yy:.1}",
+                    if i == 0 { "M" } else { "L" }
+                ));
+            }
+            s.push_str(&format!(
+                "<path class=\"analog\" d=\"{d}\" stroke=\"{}\" stroke-width=\"1.5\" fill=\"none\"/>\n",
+                curve_color(k)
+            ));
         }
     }
-    let pts = decimate(&pts);
-    let mut d = String::new();
-    for (i, (x, yy)) in pts.iter().enumerate() {
-        d.push_str(&format!(
-            "{}{x:.1},{yy:.1}",
-            if i == 0 { "M" } else { "L" }
-        ));
+}
+
+/// The k-th curve of an analog lane.
+fn curve_color(k: usize) -> &'static str {
+    [
+        C_ANALOG, "#1a7f37", "#0969da", "#bc4c00", "#bf3989", "#1b7c83",
+        "#9a6700", "#57606a",
+    ][k % 8]
+}
+
+/// The lowest and highest value, a little apart for a constant.
+pub fn value_range<'a>(
+    pts: impl Iterator<Item = &'a (Zs, f64)>,
+) -> Option<(f64, f64)> {
+    let (lo, hi) = pts
+        .filter(|p| p.1.is_finite())
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| {
+            (a.min(p.1), b.max(p.1))
+        });
+    if !lo.is_finite() {
+        None
+    } else if hi - lo < 1e-30 {
+        Some((lo - 1.0, hi + 1.0))
+    } else {
+        Some((lo, hi))
     }
-    s.push_str(&format!(
-        "<path class=\"analog\" d=\"{d}\" stroke=\"{C_ANALOG}\" stroke-width=\"1.5\" fill=\"none\"/>\n"
-    ));
 }
 
 /// At most four points (first, min, max, last) per pixel column.
@@ -827,6 +928,7 @@ mod tests {
                     &[(0, bits("0")), (5, bits("1")), (10, bits("0"))],
                 ),
                 style: Style::Auto,
+                with: Vec::new(),
             },
             Lane {
                 label: "q".into(),
@@ -839,11 +941,13 @@ mod tests {
                     ],
                 ),
                 style: Style::Auto,
+                with: Vec::new(),
             },
             Lane {
                 label: "v".into(),
                 sig: sig("tb.v", &[(0, Val::Real(0.5)), (20, Val::Real(1.5))]),
                 style: Style::Auto,
+                with: Vec::new(),
             },
         ];
         let o = Options {
@@ -875,6 +979,7 @@ mod tests {
             label: "fast".into(),
             sig: sig("fast", &ch),
             style: Style::Auto,
+            with: Vec::new(),
         }];
         let s = svg(
             &lanes,
@@ -897,6 +1002,7 @@ mod tests {
             label: "a".into(),
             sig: sig("a", &[(0, bits("0")), (5, bits("1"))]),
             style: Style::Auto,
+            with: Vec::new(),
         }];
         let p = png(
             &svg(
@@ -913,5 +1019,21 @@ mod tests {
         )
         .unwrap();
         assert_eq!(&p[1..4], b"PNG");
+    }
+
+    #[test]
+    fn a_zoomed_curve_keeps_its_slope() {
+        let s = Sig {
+            name: "v(a)".into(),
+            changes: vec![(0, Val::Real(0.0)), (100, Val::Real(10.0))],
+            linear: true,
+        };
+        // between two samples
+        assert_eq!(curve(&s, 20, 60), [(20, 2.0), (60, 6.0)]);
+        // the last value holds
+        assert_eq!(curve(&s, 50, 200), [(50, 5.0), (100, 10.0), (200, 10.0)]);
+        assert_eq!(unit_of("v(a)"), "V");
+        assert_eq!(unit_of("v1#branch"), "A");
+        assert_eq!(unit_of("valid"), "");
     }
 }

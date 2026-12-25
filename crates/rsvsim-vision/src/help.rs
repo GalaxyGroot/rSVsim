@@ -73,7 +73,27 @@ pub const LANES: Section = Section {
         ("Tree: right-click a scope", "Add all its signals"),
         (
             "Lane name: right-click",
-            "Hex / dec / bin / analog / digital, colour, order, groups, remove",
+            "Hex / dec / bin / analog / digital, colour, merge, order, groups, remove",
+        ),
+        (
+            "Drag a name",
+            "Analog onto an analog panel: merge (each unit has its own axis); between rows: move; to the right edge: open a window",
+        ),
+        (
+            "Auto / Analog / Digital",
+            "Analog signals fill the window and logic stays in lanes; everything as curves; compact rows",
+        ),
+        (
+            "Merge / Split",
+            "All analog signals in one panel / each in its own",
+        ),
+        (
+            "Drag a row's lower edge",
+            "Change its height (double-click: equal heights again)",
+        ),
+        (
+            "+ Window",
+            "Another window with the same time axis; new signals go to the framed one, its cross closes it",
         ),
         ("Name column", "Each lane's value at cursor A"),
         ("Status bar", "A, B, Δt and 1/Δt"),
@@ -214,7 +234,15 @@ pub const XY_PANELS: Section = Section {
         ),
         (
             "Panel name: right-click",
-            "Change the view, move up, remove",
+            "Change the view, merge, split, move, remove",
+        ),
+        (
+            "Drag a panel's name",
+            "Onto another panel: merge (each unit has its own axis); to the right edge: open a window",
+        ),
+        (
+            "Drag a panel's lower edge",
+            "Change its height (double-click: equal heights again)",
         ),
         ("Beside each panel", "Every curve's value at cursor A"),
         (

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.2
+
+- `rsvsim-vision`: analog signals fill the window, with a value axis and grid. Merge signals
+  into one panel (each unit has its own axis) or split them; drag the edge between panels to
+  change their height; add windows (two columns of equal cells) and drag signals between them.
+  `Auto | Analog | Digital` switches how signals are drawn; Auto picks by signal. DC/AC plots
+  have the panels and windows too. Fit starts at the first saved sample.
+- Windows: `rsvsim-vision` keeps its taskbar icon when it starts on a busy computer.
+
 ## 0.1.1
 
 First release.

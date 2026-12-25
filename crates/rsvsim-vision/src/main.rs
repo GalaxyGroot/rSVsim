@@ -103,6 +103,12 @@ struct Args {
     /// Open the Export window at start (for screenshots).
     #[arg(long, hide = true)]
     export_window: bool,
+    /// Start with the analog signals merged (for screenshots).
+    #[arg(long, hide = true)]
+    merge: bool,
+    /// Start with this many windows, the lanes dealt out (for screenshots).
+    #[arg(long, hide = true, default_value_t = 1)]
+    windows: usize,
     /// Which window --screenshot captures: main, help, about, debug,
     /// analysis.
     #[arg(long, hide = true)]
@@ -145,6 +151,8 @@ fn run() -> Result<(), String> {
                 size: &a.size,
                 help: a.help_window,
                 settings: settings(&a)?,
+                merge: a.merge,
+                windows: a.windows,
             },
         );
     }
@@ -199,6 +207,15 @@ fn run() -> Result<(), String> {
         let names = m.names.clone();
         m.add(&names, None);
         m.lanes.sort_by_key(|l| l.expr.is_some());
+    }
+    if a.windows > 1 {
+        m.windows = a.windows.min(model::Model::MAX_WINDOWS);
+        for (i, l) in m.lanes.iter_mut().enumerate() {
+            l.window = i % m.windows;
+        }
+    }
+    if a.merge {
+        m.merge_all(true);
     }
     if a.check {
         let summary = serde_json::json!({

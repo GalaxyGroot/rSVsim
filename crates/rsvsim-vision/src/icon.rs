@@ -139,6 +139,33 @@ pub fn set(ctx: &egui::Context, color: IconColor) {
     dock(&icon);
 }
 
+/// Windows: set the icon again a few times after the start. The taskbar asks
+/// a new window for its icon only once; when the computer is busy, the answer
+/// comes too late and the taskbar keeps a blank icon until it is set again.
+#[cfg(windows)]
+pub fn settle(ctx: &egui::Context) {
+    use std::time::{Duration, Instant};
+    const AFTER: [u64; 5] = [1, 3, 8, 20, 40]; // seconds
+    static START: OnceLock<Instant> = OnceLock::new();
+    static DONE: AtomicU8 = AtomicU8::new(0);
+
+    let done = DONE.load(Ordering::Relaxed);
+    let Some(after) = AFTER.get(done as usize) else {
+        return;
+    };
+    let passed = START.get_or_init(Instant::now).elapsed();
+    let after = Duration::from_secs(*after);
+    if passed >= after {
+        DONE.store(done + 1, Ordering::Relaxed);
+        set(ctx, current());
+    } else {
+        ctx.request_repaint_after(after - passed);
+    }
+}
+
+#[cfg(not(windows))]
+pub fn settle(_: &egui::Context) {}
+
 /// Set the Dock icon (winit doesn't, and eframe does only at start).
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
