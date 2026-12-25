@@ -85,7 +85,12 @@ impl DockerRun {
         a.extend(map_sources(&self.host_root, sources)?);
         let mut r = self.clone();
         r.entrypoint = Some("verilator".into());
-        Ok(r.args(&a))
+        let mut args = r.args(&a);
+        // No ccache: its cache would go with the container, and it fails
+        // with "Permission denied" for a --user without a home folder.
+        // (After "run --rm"; an empty value also stops verilated.mk's `?=`.)
+        args.splice(2..2, ["--env".to_string(), "OBJCACHE=".to_string()]);
+        Ok(args)
     }
 
     /// A run of another tool in the image (`verilator_coverage`), with
@@ -216,6 +221,16 @@ fn daemon_problem(text: &str) -> bool {
         || text.contains("error during connect")
 }
 
+/// True if Verilator reported errors in the design. When only the C++ build
+/// failed, its one error is "'make ...' exited with 2" and the reason is in
+/// make's output.
+fn has_verilator_errors(text: &str) -> bool {
+    crate::diag::parse_verilator(text).iter().any(|d| {
+        d.severity == crate::diag::Severity::Error
+            && !d.message.starts_with("'make ")
+    })
+}
+
 /// Run the build; container paths in the output are mapped back to the host.
 pub fn build(
     b: &DockerBuild,
@@ -249,10 +264,7 @@ pub fn build(
         )));
     }
     if !out.status.success() {
-        let verilator_errors = crate::diag::parse_verilator(&text)
-            .iter()
-            .any(|d| d.severity == crate::diag::Severity::Error);
-        return Err(if verilator_errors {
+        return Err(if has_verilator_errors(&text) {
             BuildError::Verilator {
                 command,
                 status: out.status.code(),
@@ -428,7 +440,7 @@ mod tests {
         let a = b.args().unwrap().join(" ");
         assert_eq!(
             a,
-            "run --rm --network none -v /home/u/proj:/work -w /work --entrypoint verilator \
+            "run --rm --env OBJCACHE= --network none -v /home/u/proj:/work -w /work --entrypoint verilator \
              verilator/verilator:v5.054 --binary -j 4 --Mdir /work/build/tb/docker --prefix Vtb \
              --timing --top-module tb -I/work/inc +incdir+/work/inc2 -Wno-fatal \
              -I/opt/elsewhere /work/rtl/a.sv /work/tb.sv"
@@ -472,6 +484,16 @@ mod tests {
         };
         assert!(build(&b, &|_| {}).is_err());
         assert!(mdir.is_dir());
+    }
+
+    #[test]
+    fn a_failed_make_is_not_a_verilator_error() {
+        assert!(!has_verilator_errors(
+            "ccache: error: Permission denied\n\
+             %Error: 'make -C /work/build -f Vtb.mk -j 2' exited with 2\n\
+             %Error: Command Failed ulimit -s unlimited\n"
+        ));
+        assert!(has_verilator_errors("%Error: tb.sv:3:1: syntax error\n"));
     }
 
     #[test]
