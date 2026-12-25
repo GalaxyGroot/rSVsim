@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `--backend docker` failed with "Can't write file" in a project without a `build` folder.
+- macOS: Apple clang is preferred over a Homebrew GCC that comes first in PATH.
 
 ## 0.1.1
 

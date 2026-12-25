@@ -103,6 +103,15 @@ pub fn is_compiler_name(name: &str) -> bool {
     })
 }
 
+/// On macOS, Apple's compiler folder goes before the rest of PATH (but after
+/// the user's own `extra` folders): Homebrew's folder is usually first in
+/// PATH, and its GCC has trouble linking C++20 code there (see
+/// `driver::fast_opt`).
+fn apple_first(mut dirs: Vec<PathBuf>, extra: usize) -> Vec<PathBuf> {
+    dirs.insert(extra.min(dirs.len()), PathBuf::from("/usr/bin"));
+    dirs
+}
+
 /// Look for compilers in `PATH` (after `extra_dirs`) and the usual install
 /// folders for this OS.
 pub fn find_candidates(extra_dirs: &[PathBuf]) -> Vec<Candidate> {
@@ -110,6 +119,7 @@ pub fn find_candidates(extra_dirs: &[PathBuf]) -> Vec<Candidate> {
     let mut found: Vec<Candidate> = Vec::new();
 
     if cfg!(target_os = "macos") {
+        dirs = apple_first(dirs, extra_dirs.len());
         // Not `xcrun --find clang++`: that path is the raw toolchain binary,
         // which has no SDK set up ('coroutine' file not found). The
         // /usr/bin/clang++ wrapper (always on PATH) sets the SDK.
@@ -467,6 +477,18 @@ fn linux_hints(ids: &[String]) -> Vec<InstallHint> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn apple_compiler_before_homebrew() {
+        let dirs = ["/mine", "/opt/homebrew/bin", "/usr/bin"]
+            .map(PathBuf::from)
+            .to_vec();
+        assert_eq!(
+            apple_first(dirs, 1),
+            ["/mine", "/usr/bin", "/opt/homebrew/bin", "/usr/bin"]
+                .map(PathBuf::from)
+        );
+    }
 
     #[test]
     fn compiler_names() {
