@@ -38,6 +38,8 @@ rsvsim plot clk rst q q:analog -o q.png # the picture above
 rsvsim vision                           # explore the waves in a window
 ```
 
+On Windows you can also double-click `rsvsim-gui.exe` and choose a waveform file.
+
 **4. Run your own design.** In the folder with your `.sv` files:
 
 ```sh

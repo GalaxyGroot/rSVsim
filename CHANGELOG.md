@@ -1,17 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.1.1
+
+First release.
 
 - `--backend docker` failed with "Can't write file" in a project without a `build` folder, and
   with "Permission denied" (ccache) on Linux; C++ errors in the container are now shown.
 - Windows: simulations link again with GCC 16 (MSYS2's current version); `rsvsim debug` and
   Rust-test models link; g++ works when its folder is not on PATH; an edit that
   keeps a file's size is no longer missed.
+- Windows: new `rsvsim-gui.exe` opens the waveform window without a console; started without a
+  file, it asks for one.
 - macOS: Apple clang is preferred over a Homebrew GCC that comes first in PATH.
-
-## 0.1.1
-
-First release.
 
 - `rsvsim help`: the commands grouped by task, environment variables and exit status; every
   command's page has examples.

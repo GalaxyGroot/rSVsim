@@ -29,8 +29,7 @@ use rsvsim_wave::{Source, csv::unit_zs, plot::resolve_specs};
     about = "rsvsim's waveform viewer: browse, zoom, cursors, measure (VCD, FST, CSV, ngspice raw)"
 )]
 struct Args {
-    /// The .vcd, .fst, .csv or ngspice .raw file.
-    #[arg(required_unless_present = "live")]
+    /// The .vcd, .fst, .csv or ngspice .raw file (default: ask for one).
     file: Option<PathBuf>,
     /// Signals to show at start (any end of a name, `scope.*`, `:hex`/`:dec`/
     /// `:bin`/`:analog`/`:digital`), repeatable.
@@ -457,8 +456,10 @@ fn main() -> ExitCode {
         Err(e) => {
             eprintln!("error: {e}");
             // no arguments: started from Finder/Explorer, where nobody
-            // sees stderr
-            if std::env::args_os().len() <= 1 {
+            // sees stderr; rsvsim-gui (gui.rs) sets RSVSIM_GUI
+            if std::env::args_os().len() <= 1
+                || std::env::var_os("RSVSIM_GUI").is_some()
+            {
                 rfd::MessageDialog::new()
                     .set_level(rfd::MessageLevel::Error)
                     .set_title("rsvsim vision")
