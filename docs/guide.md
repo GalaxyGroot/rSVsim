@@ -1,0 +1,213 @@
+# rSVsim guide
+
+The short introduction is in the [README](../README.md).
+
+Run Verilog/SystemVerilog simulations with [Verilator](https://verilator.org) on Windows,
+Linux and macOS through one command-line tool, `rsvsim`, and test HDL modules from Rust.
+
+No make or Perl is needed: rsvsim runs `verilator_bin` and your C++ compiler itself. With
+`--backend docker`, only Docker is needed.
+
+**Status: 0.1.1, tested on macOS.** Linux and Windows (MinGW-w64) run the same tests in CI
+(`.github/workflows/ci.yml`).
+
+## Install
+
+Download the archive for your system from the GitHub release, unpack it and put `rsvsim` and
+`rsvsim-vision` (the waveform window) together on your PATH. On macOS the window comes as
+`rsvsim-vision.app`: keep it next to `rsvsim` or drag it to Applications (`rsvsim vision`
+finds it in both places). The app is signed ad hoc, not by an Apple developer ID, so the first
+time right-click it and choose Open (or run `xattr -dr com.apple.quarantine
+rsvsim-vision.app`). Started from Finder, the Dock or Windows Explorer, the window asks for a
+waveform file. Or build them:
+`cargo install --path crates/rsvsim-cli` and `cargo install --path crates/rsvsim-vision`.
+On Linux, building `rsvsim-vision` needs `libxkbcommon-dev libwayland-dev libx11-dev
+libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev` (Debian/Ubuntu names).
+
+Then install Verilator 5.025 or newer and a C++20 compiler, and let rsvsim find them:
+
+| OS | Verilator | C++ compiler |
+|---|---|---|
+| macOS | `brew install verilator` | Apple clang (`xcode-select --install`) |
+| Linux | your distribution's package if 5.025+, else build it or use Docker | `g++` 10+ or `clang++` |
+| Windows | MSYS2 UCRT64: `pacman -S mingw-w64-ucrt-x86_64-verilator` | MSYS2 UCRT64 `g++` (MSVC is not supported) |
+
+```sh
+rsvsim setup      # finds and checks the compiler and Verilator, saves them in ~/.rsvsimrc
+rsvsim doctor     # shows what is found or missing, with the fix for your OS
+```
+
+No Verilator at all? Install Docker and add `--backend docker` (or
+`rsvsim config set build.backend docker`): everything then runs in Verilator's official image.
+
+## Use
+
+```sh
+cd examples/counter
+rsvsim run                         # build and run the testbench (prints PASS, writes counter.vcd)
+rsvsim run --watch                 # rerun on every save
+rsvsim lint                        # Verilator's lint, with readable errors
+rsvsim test-sv --junit report.xml  # all testbenches in parallel, JUnit for CI
+rsvsim cov                         # coverage summary + annotated sources
+rsvsim wave                        # open the trace in Surfer or GTKWave
+rsvsim wave query q --at 112ns     # a value from the trace
+rsvsim wave query --first "q==5"   # when a condition first holds
+rsvsim wave diff before.vcd after.fst   # where two runs first differ
+rsvsim plot clk q q:analog -o q.png     # plot signals (SVG, PDF, PS/EPS, PNG or HTML with a hover cursor)
+rsvsim plot --file rc.raw "v(out)" "i(v1)" -o rc.svg   # ngspice raw (ASCII or binary)
+rsvsim spice bp.cir --plot "v(out)" --plot "vp(out)" -o bode.png   # run ngspice, Bode plot
+rsvsim vision                      # waveform window for the latest trace (below)
+rsvsim debug                       # step-through debugger (below)
+rsvsim init                        # write rsvsim.toml for the .sv files here
+rsvsim run some_tb.sv              # or name the files (rsvsim.toml is then not used)
+```
+
+`rsvsim help` lists the commands by task; `rsvsim help <command>` shows a command's options
+and examples.
+
+`rsvsim.toml` holds the project (top module, sources, defines, trace, test cases);
+`~/.rsvsimrc` holds your tools and defaults. Most commands take `--json` (not `debug`).
+
+### Debugger
+
+`rsvsim debug` builds the testbench with VPI and steps it one time slot at a time:
+
+```text
+(rsvsim) b dut.count>=8 && err     break when a condition holds
+(rsvsim) w dut.state               stop when a signal changes
+(rsvsim) c                         continue (also stops at $stop and $finish)
+(rsvsim) p dut.count               print a signal (any end of its name)
+(rsvsim) set dut.count 0x40        set a signal (poke the driver, not a copy)
+(rsvsim) s 5                       step 5 time slots; `until 1200ns`
+(rsvsim) back 2                    step back (replays the run to that point)
+```
+
+`-x file` runs commands from a file first. `!COMMAND` runs a shell command (`!ls`).
+
+`rsvsim debug --gui` does the same in the `rsvsim-vision` window: Step, Step N, Continue,
+Run until and Back buttons (F10, F5, Shift+F10), the waves of every signal growing as the
+simulation runs (a green line marks the current time), a Breakpoints tab, a terminal-like
+console (`% ` prompt, Enter runs any command above; `!ls` or any other line starting with `!`
+runs in your shell, Stop or Ctrl+C ends it), and a Source tab that jumps to a `$stop`
+line and shows each signal's value at cursor A next to its name. Right-click a lane name to
+watch it or break on its current value. The Analysis panel works on the live data too.
+
+For Rust tests, `rsvsim::debug::ModelDebugger`
+gives a dynamic model the same commands at clock-cycle level.
+
+### Plots
+
+`rsvsim plot SIGNAL... -o out.svg|pdf|eps|png|html` draws digital lanes, buses with their values, and
+analog curves from a VCD/FST trace, a CSV file or an ngspice raw file (`--file`; ASCII or
+binary, transient analysis; branch currents appear as `i(v1)`). A signal can be any end of its name,
+`scope.*` for a whole scope, plus a style: `:hex`, `:dec`, `:bin`, `:analog`, `:digital`.
+`--from`/`--to` pick a time window, `--open` shows the result. PDF and PostScript (`.ps`/`.eps`,
+also EPS for LaTeX) are vector drawings with real text in the standard fonts. The HTML page has a cursor that
+shows every value under the mouse. `--expr NAME=EXPR` adds a derived lane (`diff=a-b`,
+`hi=q[7:4]`, `sel?x:y`; Verilog-like widths). CSV files have a time column (unit from its name, e.g.
+`time_ns`, or `--time-unit`) and one numeric column per signal, for example from `$fwrite` or
+ngspice.
+
+### ngspice: DC and AC analyses
+
+`rsvsim plot` also draws DC and AC analyses from raw files, over the swept quantity:
+
+- AC: `v(out)` is the magnitude in dB on a log frequency axis; `vp(out)` or `v(out):phase` the
+  phase in degrees; also `vm()`, `vr()`, `vi()`, `db()`, `ph()` or `:mag`, `:re`, `:im`.
+  One panel per signal, so `v(out) vp(out)` is a Bode plot.
+- DC: a nested sweep (`.dc vds 0 3.5 0.05 vgs 0.5 3.5 0.5`) becomes one curve per outer value,
+  labelled `v(g)=1 V`, ... .
+- `--analysis ac|dc|tran|noise` picks one when the file has several; `--from 10k --to 1MEG`
+  limits the axis. The HTML page reads every curve under the mouse.
+
+`rsvsim spice circuit.cir` runs ngspice in batch mode and writes `circuit.raw` and
+`circuit.log` (`--ascii` for a text raw file); `--plot SIGNAL... -o out.png` plots it and
+`--vision` opens it. ngspice comes from `tools.ngspice` in `~/.rsvsimrc`
+(`rsvsim config set tools.ngspice /path/to/ngspice`), else from PATH; `rsvsim doctor` shows
+which one is used. Note that ngspice's own `.meas` reads an AC `v(out)` as its real part.
+
+### Waveform window
+
+The window has a menu bar: File (Open…, Compare with…, Load log…, Save/Load session, Save
+screenshot… (PNG of the window), Export waves… (a window: format PDF, SVG, PostScript/EPS (all
+vector, text stays text) or PNG; range: current view, everything or cursors A–B; show cursors A and B; width; title;
+with a preview), Quit), View (zoom, fit, zoom back, Analysis panel, B lanes), Debug (with `--gui`) and Help
+(a keyboard-and-mouse reference, About). ⌘/Ctrl+O opens a file, ⌘/Ctrl+S saves the session.
+Settings (⌘, on macOS in the rsvsim vision menu, Ctrl+, as File ▸ Preferences… elsewhere) pick
+the colour theme (Light, the default; Dark; Classic, black as in GTKWave; System, following the
+OS) and the icon colour (indigo, the default; teal; light). They are saved in `.rsvsimrc`
+(`[vision] theme`, `icon`); `--theme` overrides the theme for one run. The logos are in
+`assets/logo/`.
+
+On macOS the menus are in the menu bar at the top of the screen (with the usual application
+and Window menus; `RSVSIM_VISION_MENU=window` keeps them in the window); on Linux and Windows
+they are at the top of the window. Help and About open as windows of their own; the debug panel and the Analysis panel can too
+(Pop out on the panel, Dock or closing the window puts it back).
+
+`rsvsim vision [FILE] [--add SIGNAL]...` opens the `rsvsim-vision` window (it ships next to
+`rsvsim`) on a VCD, FST, CSV or ngspice raw file, by default the newest trace in the project:
+
+- a signal tree with a search box (double-click a signal or scope to add it);
+- digital lanes (x red, z amber), buses with values, analog curves; right-click a name for
+  hex/dec/bin/analog, colour, order and groups;
+- drag across the waves to zoom to that range (as in GTKWave), `B` to zoom back; Ctrl/Cmd +
+  wheel or pinch to zoom; middle-drag, Alt+drag or Shift+wheel to pan; `F` to fit;
+- click = cursor A, Shift+click = cursor B (they snap to edges); right-click the waves for a
+  menu (cursor A/B here, zoom here, fit, zoom back, the lane's format/colour/order, export); the status bar shows
+  Δt and 1/Δt, the name column the values at A; `N`/`P` jump to the next/previous edge;
+- "Save session" writes `FILE.vision.toml` (lanes, styles, window, cursors), loaded
+  automatically next time.
+
+The "Analysis" button opens a side panel:
+
+- derived signals (`NAME=EXPR`, also `--expr`), shown as normal lanes;
+- search: jump to where a condition such as `q == 5 && valid` next becomes true;
+- glitches: mark pulses shorter than a width on the selected lane;
+- compare: open a second run (`--compare other.vcd`); differing ranges are shaded red and
+  "B lanes" show the other run under each lane (signals match by name, `tb.x` finds `top.x`);
+- log markers: a simulation log (`--log run.log`, e.g. `rsvsim run 2>&1 | tee run.log`) puts
+  warnings and errors on the ruler.
+
+Sessions also save the derived lanes, the compared file and the log.
+
+DC and AC raw files open in a sweep view: stacked panels over the swept quantity (log
+frequency axis for AC, one curve per outer value with a legend for DC), cursors A/B with every
+curve's value, B/A in decades and octaves on a log axis; drag to zoom, `B` to go back. AC starts with the output's dB and
+phase; double-click a vector to add it, right-click for dB/phase/magnitude/real/imaginary.
+`--analysis ac|dc|tran` picks one when the file has several.
+`--cursors 25ns,65ns` (or `1k,1MEG`) places the cursors, `--screenshot out.png` saves the window and quits.
+On Linux the window needs X11 or Wayland (any desktop has them); `rsvsim` itself doesn't.
+`rsvsim wave` also uses `rsvsim-vision` when neither Surfer nor GTKWave is installed.
+
+### Rust tests
+
+The `rsvsim` library (forked from [Marlin](https://github.com/ethanuppal/marlin)) turns HDL
+modules into Rust structs (`#[verilog(src = "...", name = "...")]`); `rsvsim test` runs
+`cargo test` for them. `rsvsim::random` (feature `random`) runs random input sequences and
+shrinks a failure to the shortest failing case.
+
+## Build
+
+```sh
+cargo build
+cargo clippy --all-targets --all-features -- -D warnings
+cargo test --all-features          # RSVSIM_REQUIRE_VERILATOR=1 makes missing Verilator an error
+cargo run -p rsvsim-cli -- --help
+```
+
+A tag `vX.Y.Z` (matching the version in `Cargo.toml`) builds release archives for Linux
+x86_64, macOS arm64/x86_64 and Windows x86_64 (`.github/workflows/release.yml`).
+
+Icons: `assets/icons/` holds `rsvsim-vision.icns` (macOS app) and `rsvsim-vision.ico` /
+`rsvsim.ico` (put into the Windows `.exe`s by each crate's `build.rs`), drawn from the indigo
+logos in `assets/logo/`. After changing a logo run `cargo run -p rsvsim-vision --example icons`
+(a test fails while they differ). `bash scripts/macos_app.sh target/release/rsvsim-vision dist`
+makes `dist/rsvsim-vision.app`.
+
+## Licence
+
+Mozilla Public License 2.0 (`LICENSE`). The crates forked from Marlin 0.21.1
+(`rsvsim-verilator*`, `rsvsim-verilog*`, `rsvsim`) are copyright Ethan Uppal, and every changed
+file says so in its header. `THIRD_PARTY.md` lists the crates in the binary and their licences.
+Verilator (LGPL-3.0 / Artistic-2.0) and the C++ compiler are separate programs that rsvsim runs;
+they are not included.
