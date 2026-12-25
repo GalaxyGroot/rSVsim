@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `--backend docker` failed with "Can't write file" in a project without a `build` folder.
+
 ## 0.1.1
 
 First release.

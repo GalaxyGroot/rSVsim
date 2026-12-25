@@ -227,6 +227,10 @@ pub fn build(
         command: command.clone(),
     });
     let start = Instant::now();
+    // Verilator creates only the last folder of --Mdir, not its parents
+    std::fs::create_dir_all(&b.mdir).map_err(|e| {
+        BuildError::Setup(format!("can't create {}: {e}", b.mdir.display()))
+    })?;
     let out = Command::new(&b.docker).args(&args).output().map_err(|e| {
         BuildError::Setup(format!("can't run {}: {e}", b.docker.display()))
     })?;
@@ -446,6 +450,28 @@ mod tests {
             ..b
         };
         assert!(outside.args().unwrap_err().contains("outside the project"));
+    }
+
+    #[test]
+    fn build_creates_the_nested_build_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let mdir = d.path().join("build/tb/docker");
+        let b = DockerBuild {
+            docker: d.path().join("no-docker-here"),
+            run: DockerRun {
+                host_root: d.path().to_string_lossy().into_owned(),
+                ..run(None)
+            },
+            sources: vec![d.path().join("tb.sv")],
+            top: None,
+            verilator_args: vec![],
+            mdir: mdir.clone(),
+            prefix: "Vtb".into(),
+            timing: true,
+            jobs: 1,
+        };
+        assert!(build(&b, &|_| {}).is_err());
+        assert!(mdir.is_dir());
     }
 
     #[test]
