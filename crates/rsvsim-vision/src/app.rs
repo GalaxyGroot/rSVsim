@@ -174,6 +174,8 @@ pub struct App {
     drag_zoom: Option<f64>,
     /// Where the waves were right-clicked: time and the lane there.
     menu_at: Option<(Zs, Option<usize>)>,
+    /// For the window itself, sent with the next frame (title, close).
+    to_window: Vec<egui::ViewportCommand>,
 }
 
 /// What the Analysis panel's fields hold.
@@ -265,7 +267,13 @@ impl App {
             history: crate::model::History::new(view),
             drag_zoom: None,
             menu_at: None,
+            to_window: Vec::new(),
         }
+    }
+
+    /// Started without a file, and none opened yet.
+    fn no_file(&self) -> bool {
+        self.live.is_none() && self.m.source.path().as_os_str().is_empty()
     }
 
     /// File ▸ Open…: a time-domain file replaces this one (its session is
@@ -275,6 +283,10 @@ impl App {
             Ok(Some(_)) => {
                 self.status = match crate::help::open_in_new_window(path) {
                     Ok(()) => {
+                        if self.no_file() {
+                            // that window takes the place of this empty one
+                            self.to_window.push(egui::ViewportCommand::Close);
+                        }
                         format!("opened {} in a new window", path.display())
                     }
                     Err(e) => e,
@@ -315,6 +327,13 @@ impl App {
             m.add(&names, None);
         }
         self.m = m;
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |f| f.to_string_lossy().into_owned());
+        self.to_window.push(egui::ViewportCommand::Title(format!(
+            "rsvsim vision — {name}"
+        )));
+        self.export = crate::export::Export::new(name);
         self.ui.compare_path.clear();
         self.ui.log_path.clear();
         self.ui.show_b = false;
@@ -430,6 +449,15 @@ impl App {
         use crate::native_menu::Cmd;
         let live = self.live.is_some();
         match c {
+            Cmd::Compare
+            | Cmd::LoadLog
+            | Cmd::SaveSession
+            | Cmd::LoadSession
+            | Cmd::Export
+                if self.no_file() =>
+            {
+                false
+            }
             Cmd::Open | Cmd::SaveSession | Cmd::LoadSession => !live,
             Cmd::AnalysisPopped => self.ui.show,
             Cmd::BLanes => self.m.compare.is_some(),
@@ -496,6 +524,7 @@ impl App {
     /// The menu bar: File, View, Debug (live), Help.
     fn menus(&mut self, ui: &mut egui::Ui) {
         let live = self.live.is_some();
+        let file = !self.no_file();
         ui.menu_button("File", |ui| {
             if ui
                 .add_enabled(
@@ -508,18 +537,24 @@ impl App {
                 ui.close();
                 self.open_dialog();
             }
-            if ui.button("Compare with…").clicked() {
+            if ui
+                .add_enabled(file, egui::Button::new("Compare with…"))
+                .clicked()
+            {
                 ui.close();
                 self.compare_dialog();
             }
-            if ui.button("Load log…").clicked() {
+            if ui
+                .add_enabled(file, egui::Button::new("Load log…"))
+                .clicked()
+            {
                 ui.close();
                 self.log_dialog();
             }
             ui.separator();
             if ui
                 .add_enabled(
-                    !live,
+                    !live && file,
                     egui::Button::new("Save session")
                         .shortcut_text(crate::help::cmd("S")),
                 )
@@ -530,7 +565,7 @@ impl App {
                 self.save_session();
             }
             if ui
-                .add_enabled(!live, egui::Button::new("Load session"))
+                .add_enabled(!live && file, egui::Button::new("Load session"))
                 .clicked()
             {
                 ui.close();
@@ -542,7 +577,7 @@ impl App {
                 self.screenshot_dialog();
             }
             if ui
-                .button("Export waves…")
+                .add_enabled(file, egui::Button::new("Export waves…"))
                 .on_hover_text("The shown lanes as PDF, SVG, PostScript or PNG")
                 .clicked()
             {
@@ -667,7 +702,7 @@ impl App {
         if open && !live {
             self.open_dialog();
         }
-        if save && !live {
+        if save && !live && !self.no_file() {
             self.save_session();
         }
         if quit {
@@ -1353,6 +1388,25 @@ impl App {
             }
             Row::Lane(_) | Row::B(_) => ROW_H,
         }
+    }
+
+    /// In place of the waves while no file is open.
+    fn welcome(&mut self, ui: &mut egui::Ui) {
+        ui.painter()
+            .rect_filled(ui.max_rect(), CornerRadius::ZERO, p().bg);
+        ui.vertical_centered(|ui| {
+            ui.add_space(ui.available_height() * 0.4);
+            ui.label(egui::RichText::new("No waveform open").size(18.0));
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new("VCD, FST, CSV and ngspice raw files")
+                    .color(p().dim),
+            );
+            ui.add_space(10.0);
+            if ui.button("Open…").clicked() {
+                self.open_dialog();
+            }
+        });
     }
 
     fn waves(&mut self, ui: &mut egui::Ui) {
@@ -2408,6 +2462,9 @@ fn save_png(
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.settings.frame(ctx);
+        for c in self.to_window.drain(..) {
+            ctx.send_viewport_cmd(c);
+        }
         self.history.note(self.m.view, ctx.input(|i| i.time));
         if self.shot.quit && self.shot.path.is_some() {
             let key = match self.shot.target.as_str() {
@@ -2535,9 +2592,16 @@ impl eframe::App for App {
                     self.analysis(ui);
                 });
         }
-        egui::CentralPanel::default()
-            .frame(egui::Frame::NONE)
-            .show(ctx, |ui| self.waves(ui));
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show(
+            ctx,
+            |ui| {
+                if self.no_file() {
+                    self.welcome(ui);
+                } else {
+                    self.waves(ui);
+                }
+            },
+        );
         let sections: Vec<&crate::help::Section> = if self.live.is_some() {
             vec![
                 &crate::help::LIVE,
@@ -2621,6 +2685,33 @@ mod tests {
                 ),
             },
         )
+    }
+
+    #[test]
+    fn starts_empty_and_opens_a_file() {
+        use crate::native_menu::Cmd;
+        let mut a = app();
+        a.m = Model::new(Source::Samples {
+            path: Default::default(),
+            sigs: Vec::new(),
+        });
+        assert!(a.no_file());
+        assert!(a.enabled(Cmd::Open));
+        assert!(!a.enabled(Cmd::SaveSession) && !a.enabled(Cmd::Export));
+        // a file that can't be read leaves the window as it was
+        a.open_file(std::path::Path::new("missing.csv"));
+        assert!(a.no_file() && !a.status.is_empty());
+
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("w.csv");
+        std::fs::write(&f, "time_ns,q\n0,0\n10,1\n").unwrap();
+        a.open_file(&f);
+        assert!(!a.no_file() && a.enabled(Cmd::SaveSession));
+        assert_eq!(a.m.lanes.len(), 1);
+        assert!(matches!(
+            a.to_window.as_slice(),
+            [egui::ViewportCommand::Title(t)] if t.ends_with("w.csv")
+        ));
     }
 
     /// Run frames of the waveform area, one per batch of events.

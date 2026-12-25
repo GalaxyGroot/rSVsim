@@ -7,7 +7,7 @@
 #   bash scripts/macos_app.sh target/release/rsvsim-vision dist
 #
 # Then drag dist/rsvsim-vision.app to Applications (`rsvsim vision` finds it
-# there, or next to rsvsim). Opened from Finder it asks for a waveform file.
+# there, or next to rsvsim). Opened from Finder, File > Open opens a file.
 # The bundle is signed ad hoc (no Apple Developer ID): a downloaded copy
 # needs right-click > Open the first time, or
 # `xattr -dr com.apple.quarantine rsvsim-vision.app`.

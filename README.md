@@ -38,7 +38,9 @@ rsvsim plot clk rst q q:analog -o q.png # the picture above
 rsvsim vision                           # explore the waves in a window
 ```
 
-On Windows you can also double-click `rsvsim-gui.exe` and choose a waveform file.
+`rsvsim` is the command-line tool; `rsvsim-vision` is the waveform window. You can also
+double-click `rsvsim-vision` and use **File ▸ Open** for a `.vcd`, `.fst`, `.csv` or ngspice
+`.raw` file.
 
 **4. Run your own design.** In the folder with your `.sv` files:
 
@@ -67,7 +69,7 @@ You can also test your HDL modules from Rust.
 ## Learn more
 
 - `rsvsim help`, or `rsvsim help <command>` for examples
-- [Guide](docs/guide.md): every feature in detail, and building from source
+- [Guide](https://github.com/GalaxyGroot/rSVsim/blob/main/docs/guide.md): every feature in detail, and building from source
 - [Changelog](CHANGELOG.md)
 
 On macOS, the first time you open `rsvsim-vision.app`, right-click it and choose Open.

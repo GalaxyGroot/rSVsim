@@ -1,5 +1,8 @@
 //! `rsvsim-vision`: rsvsim's waveform viewer window (P8b, plan 4d). Usually
-//! started through `rsvsim vision [file]`.
+//! started through `rsvsim vision [file]`, or by a double click (then File ▸
+//! Open… opens a file). On Windows it is a window program, so no console opens with
+//! it; see [`console`] for its text output.
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app;
 mod export;
@@ -29,7 +32,8 @@ use rsvsim_wave::{Source, csv::unit_zs, plot::resolve_specs};
     about = "rsvsim's waveform viewer: browse, zoom, cursors, measure (VCD, FST, CSV, ngspice raw)"
 )]
 struct Args {
-    /// The .vcd, .fst, .csv or ngspice .raw file (default: ask for one).
+    /// The .vcd, .fst, .csv or ngspice .raw file (without it: File ▸
+    /// Open… in the window).
     file: Option<PathBuf>,
     /// Signals to show at start (any end of a name, `scope.*`, `:hex`/`:dec`/
     /// `:bin`/`:analog`/`:digital`), repeatable.
@@ -123,14 +127,8 @@ fn run() -> Result<(), String> {
     }
     let file = match a.file.clone() {
         Some(f) => f,
-        // started from Finder, the Dock or Explorer (the .app, the .exe):
-        // ask for a file; Cancel quits
-        None if !a.check && a.export.is_none() && a.screenshot.is_none() => {
-            match help::pick_waveform(None) {
-                Some(f) => f,
-                None => return Ok(()),
-            }
-        }
+        // started from Finder, the Dock or Explorer (the .app, the .exe)
+        None if !needs_file(&a) => return run_empty(&a),
         None => return Err("give a waveform file".into()),
     };
     // DC/AC analyses of raw files: the sweep view (xyview.rs)
@@ -255,6 +253,40 @@ fn run() -> Result<(), String> {
     let mut app = app::App::new(m, start);
     app.export.open = a.export_window;
     open_window(&title, &a, app)
+}
+
+/// Options that say something about the file.
+fn needs_file(a: &Args) -> bool {
+    a.check
+        || a.export.is_some()
+        || a.session.is_some()
+        || a.compare.is_some()
+        || a.log.is_some()
+        || a.cursors.is_some()
+        || a.analysis.is_some()
+        || !a.add.is_empty()
+        || !a.exprs.is_empty()
+}
+
+/// The window without a file: File ▸ Open… opens one.
+fn run_empty(a: &Args) -> Result<(), String> {
+    size(a)?;
+    let mut m = model::Model::new(Source::Samples {
+        path: PathBuf::new(),
+        sigs: Vec::new(),
+    });
+    m.csv_unit = unit_zs(&a.time_unit).ok_or_else(|| {
+        format!("--time-unit {}: use s, ms, us, ns, ps or fs", a.time_unit)
+    })?;
+    let start = app::Start {
+        screenshot: a.screenshot.clone(),
+        messages: Vec::new(),
+        help: a.help_window,
+        shot_window: a.shot_window.clone(),
+        pop: a.pop.clone(),
+        settings: settings(a)?,
+    };
+    open_window("rsvsim vision", a, app::App::new(m, start))
 }
 
 /// `--live`: start the debugger, run `--run` commands, then show the window
@@ -450,16 +482,40 @@ impl eframe::App for Wrapper {
     }
 }
 
+/// Windows gives a window program no console. When started from a terminal,
+/// use that one, so `--help` and errors are seen. Returns whether messages can
+/// be seen at all: not after a double click or a file dropped on the `.exe`.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn console() -> bool {
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn AttachConsole(process: u32) -> i32;
+    }
+    const PARENT: u32 = u32::MAX;
+    // redirected or piped output (`> file`, tests) already has a handle
+    if !std::io::stderr().as_raw_handle().is_null() {
+        return true;
+    }
+    // SAFETY: the declaration matches the Windows API; it takes a number and
+    // reports failure in its result.
+    unsafe { AttachConsole(PARENT) != 0 }
+}
+
+#[cfg(not(windows))]
+fn console() -> bool {
+    // no arguments: started from Finder, where nobody sees stderr
+    std::env::args_os().len() > 1
+}
+
 fn main() -> ExitCode {
+    let console = console();
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("error: {e}");
-            // no arguments: started from Finder/Explorer, where nobody
-            // sees stderr; rsvsim-gui (gui.rs) sets RSVSIM_GUI
-            if std::env::args_os().len() <= 1
-                || std::env::var_os("RSVSIM_GUI").is_some()
-            {
+            if !console {
                 rfd::MessageDialog::new()
                     .set_level(rfd::MessageLevel::Error)
                     .set_title("rsvsim vision")

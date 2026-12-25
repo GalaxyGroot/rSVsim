@@ -84,19 +84,19 @@ pub const FILES: Section = Section {
     title: "Files and sessions",
     rows: &[
         (
-            "File ▸ Open…",
+            "File > Open…",
             "A VCD, FST, CSV or ngspice raw file (DC/AC opens in its own window)",
         ),
         (
-            "File ▸ Save session",
+            "File > Save session",
             "Lanes, styles, view, cursors, derived signals, compared file and log in <file>.vision.toml (loaded automatically next time)",
         ),
-        ("File ▸ Save screenshot…", "The window as a PNG"),
+        ("File > Save screenshot…", "The window as a PNG"),
     ],
 };
 
 pub const ANALYSIS: Section = Section {
-    title: "Analysis panel (View ▸ Analysis)",
+    title: "Analysis panel (View > Analysis)",
     rows: &[
         (
             "Derived signal",
@@ -221,7 +221,7 @@ pub const XY_PANELS: Section = Section {
             "Status bar",
             "A, B, ΔX; on a log axis B/A in decades and octaves",
         ),
-        ("View ▸ Log x", "Logarithmic x axis (AC)"),
+        ("View > Log x", "Logarithmic x axis (AC)"),
     ],
 };
 

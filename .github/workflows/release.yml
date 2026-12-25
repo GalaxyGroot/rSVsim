@@ -89,14 +89,10 @@ jobs:
             "dist/$name/rsvsim-vision.app/Contents/MacOS/rsvsim-vision" --version || [ "${{ matrix.target }}" = x86_64-apple-darwin ]
           else
             cp "$rel/rsvsim$ext" "$rel/rsvsim-vision$ext" "dist/$name/"
-            # the window without a console, for a double click
-            if [ -n "$ext" ]; then cp "$rel/rsvsim-gui.exe" "dist/$name/"; fi
           fi
           cp README.md LICENSE THIRD_PARTY.md CHANGELOG.md "dist/$name/"
-          # what README.md shows and links to
-          mkdir -p "dist/$name/assets" "dist/$name/docs"
+          mkdir -p "dist/$name/assets"   # the pictures in README.md
           cp -R assets/images assets/logo "dist/$name/assets/"
-          cp docs/guide.md "dist/$name/docs/"
           cd dist
           if [ "${{ matrix.archive }}" = zip ]; then
             7z a -tzip "$name.zip" "$name" > /dev/null
@@ -110,7 +106,7 @@ jobs:
           echo "file=$file" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.target }}
+          name: rSVsim-${{ matrix.system }}
           path: |
             dist/${{ steps.pack.outputs.file }}
             dist/${{ steps.pack.outputs.file }}.sha256

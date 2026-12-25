@@ -18,8 +18,8 @@ Download the archive for your system from the GitHub release, unpack it and put 
 `rsvsim-vision.app`: keep it next to `rsvsim` or drag it to Applications (`rsvsim vision`
 finds it in both places). The app is signed ad hoc, not by an Apple developer ID, so the first
 time right-click it and choose Open (or run `xattr -dr com.apple.quarantine
-rsvsim-vision.app`). Started from Finder, the Dock or Windows Explorer, the window asks for a
-waveform file. Or build them:
+rsvsim-vision.app`). Started from Finder, the Dock or Windows Explorer, the window is empty:
+choose a file with File ▸ Open. Or build them:
 `cargo install --path crates/rsvsim-cli` and `cargo install --path crates/rsvsim-vision`.
 On Linux, building `rsvsim-vision` needs `libxkbcommon-dev libwayland-dev libx11-dev
 libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev` (Debian/Ubuntu names).

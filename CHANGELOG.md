@@ -9,8 +9,8 @@ First release.
 - Windows: simulations link again with GCC 16 (MSYS2's current version); `rsvsim debug` and
   Rust-test models link; g++ works when its folder is not on PATH; an edit that
   keeps a file's size is no longer missed.
-- Windows: new `rsvsim-gui.exe` opens the waveform window without a console; started without a
-  file, it asks for one.
+- `rsvsim-vision` starts without a file: choose one with File ▸ Open. On Windows no console
+  window opens with it.
 - macOS: Apple clang is preferred over a Homebrew GCC that comes first in PATH.
 
 - `rsvsim help`: the commands grouped by task, environment variables and exit status; every
