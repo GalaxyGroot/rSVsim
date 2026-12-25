@@ -46,7 +46,8 @@ No Verilator at all? Install Docker and add `--backend docker` (or
 ## Use
 
 ```sh
-cd examples/counter
+rsvsim run --example               # try it: writes a counter project to ./counter and runs it
+cd counter                         # (the same files are in examples/counter)
 rsvsim run                         # build and run the testbench (prints PASS, writes counter.vcd)
 rsvsim run --watch                 # rerun on every save
 rsvsim lint                        # Verilator's lint, with readable errors

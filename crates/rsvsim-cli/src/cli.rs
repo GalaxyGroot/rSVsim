@@ -74,6 +74,9 @@ pub enum Command {
     Run {
         #[command(flatten)]
         build: BuildArgs,
+        /// Try rSVsim: write a small counter project to ./counter and run it.
+        #[arg(long, conflicts_with_all = ["files", "top"])]
+        example: bool,
         /// Re-run when a source file changes.
         #[arg(long)]
         watch: bool,

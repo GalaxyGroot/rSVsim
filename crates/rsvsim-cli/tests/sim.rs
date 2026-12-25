@@ -75,6 +75,22 @@ fn sv(name: &str) -> PathBuf {
 const FAILING_TB: &str = "module tb_fail;\n  initial begin\n    #10;\n    $fatal(1, \"broken on purpose\");\n  end\nendmodule\n";
 
 #[test]
+fn run_example_needs_no_files() {
+    if !have_verilator() {
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    for word in ["wrote", "using"] {
+        let o = rsvsim(d.path(), &["run", "--example"]);
+        let (out, err) = text(&o);
+        assert!(o.status.success(), "{out}\n{err}");
+        assert!(out.contains("PASS"), "{out}");
+        assert!(err.contains(word) && err.contains("rsvsim vision"), "{err}");
+    }
+    assert!(d.path().join("counter/counter.vcd").is_file());
+}
+
+#[test]
 fn run_passes_and_returns_the_simulation_exit_code() {
     if !have_verilator() {
         return;

@@ -2,6 +2,8 @@
 
 ## 0.1.4
 
+- `rsvsim run --example` writes a small counter project to `./counter` and runs it, to try a new
+  installation. The packages have the same files in `examples/counter`.
 - `rsvsim setup --install` installs Verilator and a C++ compiler on Linux, macOS and Windows, or
   sets up Docker with `--docker`, and ends with a test simulation. On Ubuntu 22.04 to 26.04 and
   Debian 12 and 13 it builds Verilator 5.054, because theirs is too old.

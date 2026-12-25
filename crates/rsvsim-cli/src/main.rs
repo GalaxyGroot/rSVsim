@@ -6,6 +6,7 @@ mod cli;
 mod config;
 mod debug;
 mod doctor;
+mod example;
 mod help;
 mod init;
 mod install;
@@ -46,7 +47,19 @@ fn main() -> ExitCode {
             backend,
         } => sim::lint(g, design, *watch, *backend),
         Command::Build { build } => sim::build(g, build),
-        Command::Run { build, watch, args } => sim::run(g, build, args, *watch),
+        Command::Run {
+            build,
+            example,
+            watch,
+            args,
+        } => {
+            let start = if *example { example::enter() } else { Ok(()) };
+            let result = start.and_then(|()| sim::run(g, build, args, *watch));
+            if *example && !json && matches!(result, Ok(ExitCode::SUCCESS)) {
+                example::next_steps();
+            }
+            result
+        }
         Command::Cov { build, show, args } => sim::cov(g, build, args, *show),
         Command::TestSv {
             build,

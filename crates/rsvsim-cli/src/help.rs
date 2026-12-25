@@ -101,6 +101,7 @@ Finds the .sv and .v files in this folder and guesses the top module.",
         details: "\
 The exit status is the simulator's.",
         examples: &[
+            "rsvsim run --example",
             "rsvsim run",
             "rsvsim run tb.sv counter.sv --top tb --trace fst",
             "rsvsim run --watch",
@@ -227,6 +228,7 @@ usage: rsvsim <command> [arguments]
 
 Examples:
   rsvsim setup --install       first: get the C++ compiler and Verilator
+  rsvsim run --example         try it with a small counter
   rsvsim init                  then, in a folder of .sv files
   rsvsim run                   build and run the testbench
   rsvsim run --backend docker  the same without Verilator installed

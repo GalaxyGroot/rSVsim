@@ -467,7 +467,7 @@ fn try_it() -> CmdResult {
         ));
     }
     remove(&dir)?;
-    println!("Ready. Run `rsvsim run` in a folder with your .sv files.");
+    println!("Ready. Try it: rsvsim run --example");
     Ok(ExitCode::SUCCESS)
 }
 

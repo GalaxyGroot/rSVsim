@@ -58,15 +58,17 @@ It shows the commands and asks before it runs them.
 
 </details>
 
-**3. Run the example.**
+**3. Try the example.** No files needed:
 
 ```sh
-git clone https://github.com/GalaxyGroot/rSVsim
-cd rSVsim/examples/counter
-rsvsim run                              # prints PASS
-rsvsim plot clk rst q q:analog -o q.png # the picture above
+rsvsim run --example                    # writes a small counter project to ./counter, prints PASS
+cd counter
 rsvsim vision                           # explore the waves in a window
+rsvsim plot clk rst q q:analog -o q.png # the picture above
 ```
+
+Change `rtl/counter.sv` or `tb/tb_counter.sv` and use `rsvsim run` to simulate again. The same
+files are in the package, in `examples/counter`.
 
 `rsvsim` is the command-line tool; `rsvsim-vision` is the waveform window. You can also
 double-click `rsvsim-vision` and use **File ▸ Open** for a `.vcd`, `.fst`, `.csv` or ngspice

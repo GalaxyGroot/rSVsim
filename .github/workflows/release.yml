@@ -93,6 +93,9 @@ jobs:
           cp README.md LICENSE THIRD_PARTY.md CHANGELOG.md "dist/$name/"
           mkdir -p "dist/$name/assets"   # the pictures in README.md
           cp -R assets/images assets/logo "dist/$name/assets/"
+          mkdir -p "dist/$name/examples"   # what `rsvsim run --example` writes
+          cp -R examples/counter "dist/$name/examples/"
+          test -f "dist/$name/examples/counter/tb/tb_counter.sv"
           cd dist
           if [ "${{ matrix.archive }}" = zip ]; then
             7z a -tzip "$name.zip" "$name" > /dev/null
