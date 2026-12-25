@@ -26,23 +26,43 @@ Windows: download the `.zip` from
 [Releases](https://github.com/GalaxyGroot/rSVsim/releases), unpack it and add the folder to
 your PATH.
 
-**2. Choose how to simulate.** Verilator is not part of rSVsim, on any system. Use one of these:
+**2. Choose how to simulate.** Verilator is not part of rSVsim, on any system. Use A or B.
 
-- **Docker, the easiest:** install [Docker](https://www.docker.com) and run
-  `rsvsim config set build.backend docker`. You don't install Verilator.
-- **Verilator on your machine (5.025 or newer):** install it with a C++ compiler, then run
-  `rsvsim setup`. It finds both and saves them in `~/.rsvsimrc`.
+**A. Docker, the easiest.** You don't install Verilator or a C++ compiler.
 
-  | System | Install |
-  |---|---|
-  | macOS | `xcode-select --install` and `brew install verilator` |
-  | Ubuntu 25.04+, Debian 13+ | `sudo apt install verilator g++` |
-  | Ubuntu 22.04 and 24.04, Debian 12 | rSVsim runs, but their Verilator is too old: use Docker |
-  | Fedora | `sudo dnf install verilator gcc-c++` |
-  | Windows | in [MSYS2](https://www.msys2.org) UCRT64: `pacman -S mingw-w64-ucrt-x86_64-verilator mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-lz4` |
+1. Install Docker:
 
-  Verilator in an unusual folder? Tell rSVsim where it is:
-  `rsvsim config set tools.verilator /path/to/bin/verilator`
+   | System | Install |
+   |---|---|
+   | Windows, macOS | [Docker Desktop](https://www.docker.com/products/docker-desktop/); keep it running while you simulate |
+   | Ubuntu, Debian | `sudo apt install docker.io` and `sudo usermod -aG docker $USER`, then log out and in again |
+
+   (The `docker` group lets you run Docker without `sudo`; its members have root access to the machine.)
+
+2. Tell rSVsim to use it, once:
+
+   ```sh
+   rsvsim config set build.backend docker
+   ```
+
+The first `rsvsim run` downloads Verilator's official image,
+[`verilator/verilator:v5.054`](https://hub.docker.com/r/verilator/verilator) (about 250 MB);
+later runs reuse it. For another version:
+`rsvsim config set docker.image verilator/verilator:<version>`
+
+**B. Verilator on your machine (5.025 or newer).** Install it with a C++ compiler, then run
+`rsvsim setup`. It finds both and saves them in `~/.rsvsimrc`.
+
+| System | Install |
+|---|---|
+| macOS | `xcode-select --install` and `brew install verilator` |
+| Ubuntu 25.04+, Debian 13+ | `sudo apt install verilator g++` |
+| Ubuntu 22.04 and 24.04, Debian 12 | rSVsim runs, but their Verilator is too old: use Docker (A) |
+| Fedora | `sudo dnf install verilator gcc-c++` |
+| Windows | in [MSYS2](https://www.msys2.org) UCRT64: `pacman -S mingw-w64-ucrt-x86_64-verilator mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-lz4` |
+
+Verilator in an unusual folder? Tell rSVsim where it is:
+`rsvsim config set tools.verilator /path/to/bin/verilator`
 
 **3. Run the example.**
 
