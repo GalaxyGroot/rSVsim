@@ -90,7 +90,9 @@ pub fn exe_request(
         top: Some(top.into()),
         verilator_args: Vec::new(),
         mdir: dir.join("obj"),
-        output: Output::Exe(dir.join(top)),
+        output: Output::Exe(
+            dir.join(format!("{top}{}", std::env::consts::EXE_SUFFIX)),
+        ),
         main: true,
         timing: true,
         extra_cxx: Vec::new(),

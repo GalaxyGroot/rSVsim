@@ -996,7 +996,10 @@ impl VerilatorRuntime {
                 let local_directory_name = format!(
                     "{}_{}_{}",
                     mangled_name,
-                    source_path.replace("_", "__").replace("/", "_"),
+                    source_path
+                        .replace("_", "__")
+                        // rSVsim: also `C:\\` (no `:` in Windows file names)
+                        .replace(['/', '\\', ':'], "_"),
                     library_key.hash
                 );
                 let local_artifacts_directory =

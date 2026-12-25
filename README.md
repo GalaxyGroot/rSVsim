@@ -25,7 +25,7 @@ your PATH.
   | System | Install |
   |---|---|
   | macOS | `xcode-select --install` and `brew install verilator` |
-  | Windows | in [MSYS2](https://www.msys2.org) UCRT64: `pacman -S mingw-w64-ucrt-x86_64-verilator mingw-w64-ucrt-x86_64-gcc` |
+  | Windows | in [MSYS2](https://www.msys2.org) UCRT64: `pacman -S mingw-w64-ucrt-x86_64-verilator mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-lz4` |
   | Linux | your distribution's `verilator` and `g++`; if Verilator is too old, use Docker |
 
 **3. Run the example.**

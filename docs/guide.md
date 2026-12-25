@@ -30,7 +30,7 @@ Then install Verilator 5.025 or newer and a C++20 compiler, and let rsvsim find 
 |---|---|---|
 | macOS | `brew install verilator` | Apple clang (`xcode-select --install`) |
 | Linux | your distribution's package if 5.025+, else build it or use Docker | `g++` 10+ or `clang++` |
-| Windows | MSYS2 UCRT64: `pacman -S mingw-w64-ucrt-x86_64-verilator` | MSYS2 UCRT64 `g++` (MSVC is not supported) |
+| Windows | MSYS2 UCRT64: `pacman -S mingw-w64-ucrt-x86_64-verilator mingw-w64-ucrt-x86_64-lz4` | MSYS2 UCRT64 `g++` (MSVC is not supported) |
 
 ```sh
 rsvsim setup      # finds and checks the compiler and Verilator, saves them in ~/.rsvsimrc

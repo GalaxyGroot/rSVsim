@@ -273,6 +273,20 @@ pub fn kind_from_version(text: &str) -> CxxKind {
     }
 }
 
+/// Run a compiler driver. On Windows its folder goes first in PATH: g++
+/// itself starts from anywhere, but its `cc1plus`, `as` and `ld` need the
+/// DLLs next to g++.
+pub fn driver_command(path: &Path) -> Command {
+    let mut cmd = Command::new(path);
+    if cfg!(windows)
+        && let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty())
+        && let Some(p) = os::path_with(&[dir.to_path_buf()])
+    {
+        cmd.env("PATH", p);
+    }
+    cmd
+}
+
 /// A command that runs the compiler, inside the MSVC environment if needed.
 fn compiler_command(
     c: &Candidate,
@@ -291,7 +305,7 @@ fn compiler_command(
             cmd
         }
         None => {
-            let mut cmd = Command::new(&c.path);
+            let mut cmd = driver_command(&c.path);
             cmd.args(args);
             cmd
         }

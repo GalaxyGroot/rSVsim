@@ -30,10 +30,18 @@ fn rsvsim(dir: &Path, args: &[&str]) -> Output {
 }
 
 fn text(o: &Output) -> (String, String) {
-    (
-        String::from_utf8_lossy(&o.stdout).into_owned(),
-        String::from_utf8_lossy(&o.stderr).into_owned(),
-    )
+    (slashes(&o.stdout), slashes(&o.stderr))
+}
+
+/// Output as text, with `/` in Windows paths so the tests can compare them.
+fn slashes(out: &[u8]) -> String {
+    let s = String::from_utf8_lossy(out);
+    if cfg!(windows) {
+        // `\\` in JSON is one separator too
+        s.replace("\\\\", "/").replace('\\', "/")
+    } else {
+        s.into_owned()
+    }
 }
 
 fn have_verilator() -> bool {
@@ -277,7 +285,7 @@ fn watch_reruns_after_a_save() {
         first && wait_for("PASS after edit", 1) && wait_for("watching", 2);
     let _ = child.kill();
     let _ = child.wait();
-    let log = log.lock().unwrap().clone();
+    let log = slashes(log.lock().unwrap().as_bytes());
     assert!(first, "never started watching:\n{log}");
     assert!(second, "didn't rerun after the edit:\n{log}");
     assert!(

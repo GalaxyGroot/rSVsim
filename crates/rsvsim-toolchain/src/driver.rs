@@ -299,6 +299,34 @@ pub fn verilator_args(req: &BuildRequest) -> Result<Vec<String>, BuildError> {
     Ok(a)
 }
 
+/// What Verilator read last time, one `size time path` line per file.
+fn inputs_text(deps: &[PathBuf]) -> String {
+    let mut s = String::new();
+    for d in deps {
+        let m = fs::metadata(d).ok();
+        let size = m.as_ref().map(|m| m.len());
+        let time = m.and_then(|m| m.modified().ok());
+        s.push_str(&format!("{size:?} {time:?} {}\n", d.display()));
+    }
+    s
+}
+
+/// Make Verilator read the design again if a file it read last time has
+/// changed. It has its own check (`--skip-identical`), but on Windows
+/// (5.054) that misses an edit that keeps the file's size.
+fn forget_if_edited(json_path: &Path) {
+    let Ok(json) = MakeJson::read(json_path) else {
+        return;
+    };
+    let saved = fs::read_to_string(json_path.with_extension("inputs")).ok();
+    if saved.as_deref() != Some(inputs_text(&json.sources.deps).as_str())
+        && let Some(stem) = json_path.file_stem()
+    {
+        let name = format!("{}__verFiles.dat", stem.to_string_lossy());
+        let _ = fs::remove_file(json_path.with_file_name(name));
+    }
+}
+
 /// Run `verilator_bin` and read the JSON it writes.
 pub fn verilate(
     req: &BuildRequest,
@@ -311,6 +339,11 @@ pub fn verilate(
     });
     fs::create_dir_all(&req.mdir)
         .map_err(|e| io_err("create", &req.mdir, e))?;
+    if HostOs::current() == HostOs::Windows
+        && let Ok(previous) = find_json(req)
+    {
+        forget_if_edited(&previous);
+    }
     let out = Command::new(&req.verilator.bin)
         .args(&args)
         .env("VERILATOR_ROOT", &req.verilator.root)
@@ -335,6 +368,11 @@ pub fn verilate(
     }
     let json_path = find_json(req)?;
     let json = MakeJson::read(&json_path).map_err(BuildError::Io)?;
+    if HostOs::current() == HostOs::Windows {
+        let inputs = json_path.with_extension("inputs");
+        fs::write(&inputs, inputs_text(&json.sources.deps))
+            .map_err(|e| io_err("write", &inputs, e))?;
+    }
     if !json.submodules.is_empty() {
         return Err(BuildError::Setup(
             "--hierarchical builds are not supported yet".into(),
@@ -439,12 +477,13 @@ fn fst_dirs() -> (Vec<PathBuf>, Vec<PathBuf>) {
 }
 
 /// The optimisation for runtime and per-cycle code: `-Os` as in
-/// `verilated.mk`, except GCC on macOS.
+/// `verilated.mk`, except GCC on macOS and Windows.
 fn fast_opt(kind: CxxKind, os: HostOs) -> &'static str {
-    // rSVsim: Homebrew GCC 16.1 on macOS can't link `-std=gnu++20 -Os` code
-    // that moves a std::string (undefined `basic_string(basic_string&&)`;
-    // -O0..-O3 work). Seen 2026-12-23; recheck with newer GCC.
-    if kind == CxxKind::Gcc && os == HostOs::MacOS {
+    // rSVsim: GCC 16 can't link `-std=gnu++20 -Os` code that moves a
+    // std::string (undefined `basic_string(basic_string&&)`; -O0..-O3 work).
+    // Seen 2026-12 with Homebrew's 16.1 and MSYS2's 16.2, not on Linux
+    // (16.2); recheck with newer GCC.
+    if kind == CxxKind::Gcc && os != HostOs::Linux {
         "-O2"
     } else {
         "-Os"
@@ -539,6 +578,17 @@ pub fn plan_compiles_for(
         // MinGW: generated files can exceed the 2^16 sections of a plain
         // COFF object. Code is always position independent there (no -fPIC).
         common.push("-Wa,-mbig-obj".into());
+        // Without `--main` Verilator expects the user to define
+        // sc_time_stamp(). It may stay undefined on Linux and macOS, but not
+        // in a Windows program or DLL: take the time from the context there.
+        let time = "-DVL_TIME_CONTEXT";
+        if !o.cflags.iter().any(|f| f == time) {
+            common.push(time.into());
+        }
+        // The VPI and DPI headers expect these functions in a DLL; here they
+        // are linked in with Verilator's runtime.
+        common.push("-DPLI_DLLISPEC=".into());
+        common.push("-DDPI_DLLISPEC=".into());
     } else if shared {
         common.push("-fPIC".into());
     }
@@ -731,7 +781,7 @@ fn compile_one(
 ) -> Result<(), BuildError> {
     let stamp = job.object.with_extension("cmd");
     let _ = fs::remove_file(&stamp);
-    let out = Command::new(&compiler.path)
+    let out = crate::cxx::driver_command(&compiler.path)
         .args(&job.args)
         .output()
         .map_err(|e| {
@@ -847,7 +897,7 @@ pub fn link(
     } else {
         args.clone()
     };
-    let res = Command::new(&req.compiler.path)
+    let res = crate::cxx::driver_command(&req.compiler.path)
         .args(&run_args)
         .output()
         .map_err(|e| {
@@ -1007,16 +1057,24 @@ mod tests {
     }
 
     #[test]
+    fn no_os_for_gcc_on_macos_and_windows() {
+        assert_eq!(fast_opt(CxxKind::Gcc, HostOs::Linux), "-Os");
+        assert_eq!(fast_opt(CxxKind::Gcc, HostOs::MacOS), "-O2");
+        assert_eq!(fast_opt(CxxKind::Gcc, HostOs::Windows), "-O2");
+        assert_eq!(fast_opt(CxxKind::AppleClang, HostOs::MacOS), "-Os");
+    }
+
+    #[test]
     fn compile_flags_follow_verilated_mk() {
         let r = request(CxxKind::Gcc, Output::Exe("/o/tb".into()));
         let jobs = plan_compiles(&r, &json(true)).unwrap();
         assert_eq!(jobs.len(), 5);
         // Windows joins paths with `\`
         let fast = jobs[1].args.join(" ").replace('\\', "/");
-        let opt = if cfg!(target_os = "macos") {
-            "-O2"
-        } else {
+        let opt = if cfg!(target_os = "linux") {
             "-Os"
+        } else {
+            "-O2"
         };
         assert!(
             fast.starts_with(&format!("{opt} -std=gnu++20 -fcoroutines -I/m ")),
@@ -1092,7 +1150,9 @@ mod tests {
             plan_compiles_for(&r, &json(false), HostOs::Windows).unwrap();
         let a = jobs[0].args.join(" ");
         assert!(a.contains("-Wa,-mbig-obj") && !a.contains("-fPIC"), "{a}");
-        assert!(a.starts_with("-Os "), "{a}");
+        assert!(a.starts_with("-O2 "), "{a}");
+        assert_eq!(a.matches("-DVL_TIME_CONTEXT").count(), 1, "{a}");
+        assert!(a.contains("-DPLI_DLLISPEC= "), "{a}");
         let l =
             link_args_for(&r, &json(false), &["a.o".into()], HostOs::Windows);
         assert!(l.contains(&"-static".to_string()), "{l:?}");

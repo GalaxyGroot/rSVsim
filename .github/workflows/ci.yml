@@ -116,6 +116,7 @@ jobs:
           install: >-
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-verilator
+            mingw-w64-ucrt-x86_64-lz4
       - name: Put MinGW-w64 and Verilator on PATH
         shell: pwsh
         run: Add-Content $env:GITHUB_PATH "${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin"

@@ -152,6 +152,8 @@ pub fn install_hints() -> Vec<InstallHint> {
                     "-S",
                     "--needed",
                     "mingw-w64-ucrt-x86_64-verilator",
+                    // for FST traces
+                    "mingw-w64-ucrt-x86_64-lz4",
                 ],
             ),
             h("otherwise use `--backend docker`", &[]),

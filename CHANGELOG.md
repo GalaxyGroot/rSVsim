@@ -4,6 +4,9 @@
 
 - `--backend docker` failed with "Can't write file" in a project without a `build` folder, and
   with "Permission denied" (ccache) on Linux; C++ errors in the container are now shown.
+- Windows: simulations link again with GCC 16 (MSYS2's current version); `rsvsim debug` and
+  Rust-test models link; g++ works when its folder is not on PATH; an edit that
+  keeps a file's size is no longer missed.
 - macOS: Apple clang is preferred over a Homebrew GCC that comes first in PATH.
 
 ## 0.1.1

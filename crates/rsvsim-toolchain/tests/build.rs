@@ -44,6 +44,28 @@ fn hello_example_builds_runs_and_rebuilds_only_when_needed() {
 }
 
 #[test]
+fn an_edit_that_keeps_the_size_is_noticed() {
+    let Some(t) = tools() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let inc = dir.path().join("k.svh");
+    let src = dir.path().join("top.sv");
+    fs::write(&inc, "localparam int K = 3;\n").unwrap();
+    fs::write(
+        &src,
+        "module top;\n  `include \"k.svh\"\n  initial begin $display(\"K=%0d\", K); $finish; end\nendmodule\n",
+    )
+    .unwrap();
+    let mut req = exe_request(t, dir.path(), vec![src], "top");
+    req.verilator_args = vec![format!("-I{}", dir.path().display())];
+    let r = driver::build(&req, &quiet).unwrap();
+    assert!(run(&r.output).1.contains("K=3"));
+    fs::write(&inc, "localparam int K = 5;\n").unwrap();
+    let r = driver::build(&req, &quiet).unwrap();
+    let out = run(&r.output).1;
+    assert!(out.contains("K=5"), "{out}");
+}
+
+#[test]
 fn timing_testbench_passes() {
     let Some(t) = tools() else { return };
     let dir = tempfile::tempdir().unwrap();
