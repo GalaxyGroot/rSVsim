@@ -93,14 +93,9 @@ impl VerilatorBin {
                             bin.display()
                         ))
                     })?;
+                // (empty from Fedora's package: `usable_root` then looks
+                // in the share folder next to it)
                 let r = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                if r.is_empty() {
-                    return Err(BuildError::Setup(format!(
-                        "{} didn't report VERILATOR_ROOT; set it in .rsvsimrc \
-                         (paths.verilator_root) or the environment",
-                        bin.display()
-                    )));
-                }
                 PathBuf::from(r)
             }
         };
@@ -108,7 +103,11 @@ impl VerilatorBin {
             return Err(BuildError::Setup(format!(
                 "VERILATOR_ROOT {} has no include/verilated.cpp (nor has {}); set \
                  tools.verilator_root in .rsvsimrc",
-                root.display(),
+                if root.as_os_str().is_empty() {
+                    "(not reported)".into()
+                } else {
+                    root.display().to_string()
+                },
                 bin.parent()
                     .and_then(Path::parent)
                     .map(|p| p.join("share").join("verilator"))
@@ -497,6 +496,7 @@ fn fast_opt(kind: CxxKind, os: HostOs) -> &'static str {
 fn usable_root(reported: &Path, bin: &Path) -> Option<PathBuf> {
     let prefix = bin.parent().and_then(Path::parent);
     std::iter::once(reported.to_path_buf())
+        .filter(|r| !r.as_os_str().is_empty())
         .chain(prefix.map(|p| p.join("share").join("verilator")))
         .chain(prefix.map(Path::to_path_buf))
         .find(|r| r.join("include").join("verilated.cpp").is_file())
@@ -1136,6 +1136,8 @@ mod tests {
             usable_root(Path::new("/ucrt64/share/verilator"), &bin),
             Some(share.clone())
         );
+        // nothing reported (Fedora)
+        assert_eq!(usable_root(Path::new(""), &bin), Some(share.clone()));
         assert_eq!(usable_root(&share, Path::new("/x/bin/v")), Some(share));
         assert_eq!(
             usable_root(Path::new("/nope"), Path::new("/x/bin/v")),

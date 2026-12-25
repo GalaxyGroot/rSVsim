@@ -122,10 +122,8 @@ EOF
 
   say ""
   say "rSVsim $VERSION is installed."
-  say "Verilator is not included. To simulate, do one of these:"
-  say "  - install Docker, then run: rsvsim config set build.backend docker"
-  say "  - install Verilator 5.025 or newer and a C++ compiler, then run: rsvsim setup"
-  say "Not sure what is missing? Run: rsvsim doctor"
+  say "Next, once: rsvsim setup --install"
+  say "It installs Verilator and a C++ compiler (or, with --docker, sets up Docker)."
   case ":$PATH:" in
     *":$bin:"*) ;;
     *)

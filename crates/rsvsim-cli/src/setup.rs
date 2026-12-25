@@ -55,7 +55,7 @@ pub fn run(json: bool, yes: bool, cxx_arg: Option<&str>) -> CmdResult {
                 }));
                 return Ok(ExitCode::FAILURE);
             }
-            return Err("no working C++ compiler; install one (see above) and run `rsvsim setup` again".into());
+            return Err("no working C++ compiler; install one (see above) and run `rsvsim setup` again, or let `rsvsim setup --install` install it".into());
         }
         compilers = detect(&config, &extra_dirs, cxx_arg)?;
     }
@@ -224,7 +224,7 @@ pub fn run(json: bool, yes: bool, cxx_arg: Option<&str>) -> CmdResult {
 
 /// Find and check compilers; `cxx_arg` (from `--cxx`) and the configured
 /// compiler come first.
-fn detect(
+pub(crate) fn detect(
     config: &Config,
     extra_dirs: &[PathBuf],
     cxx_arg: Option<&str>,

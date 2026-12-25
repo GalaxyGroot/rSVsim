@@ -8,7 +8,7 @@ Linux and macOS through one command-line tool, `rsvsim`, and test HDL modules fr
 No make or Perl is needed: rsvsim runs `verilator_bin` and your C++ compiler itself. With
 `--backend docker`, only Docker is needed.
 
-**Status: 0.1.3, tested on macOS.** Linux and Windows (MinGW-w64) run the same tests in CI
+**Status: 0.1.4, tested on macOS.** Linux and Windows (MinGW-w64) run the same tests in CI
 (`.github/workflows/ci.yml`).
 
 ## Install
@@ -25,12 +25,14 @@ choose a file with File ▸ Open. Or build them:
 On Linux, building `rsvsim-vision` needs `libxkbcommon-dev libwayland-dev libx11-dev
 libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev` (Debian/Ubuntu names).
 
-Then install Verilator 5.025 or newer and a C++20 compiler, and let rsvsim find them:
+Then `rsvsim setup --install` installs Verilator and a C++20 compiler (it shows the commands and
+asks first; `--docker` sets up Docker instead). Or install them yourself, Verilator 5.036 or
+newer, and let rsvsim find them:
 
 | OS | Verilator | C++ compiler |
 |---|---|---|
 | macOS | `brew install verilator` | Apple clang (`xcode-select --install`) |
-| Linux | your distribution's package if 5.025+, else build it or use Docker | `g++` 10+ or `clang++` |
+| Linux | your distribution's package if 5.036+, else build it or use Docker | `g++` 10+ or `clang++` |
 | Windows | MSYS2 UCRT64: `pacman -S mingw-w64-ucrt-x86_64-verilator mingw-w64-ucrt-x86_64-lz4` | MSYS2 UCRT64 `g++` (MSVC is not supported) |
 
 ```sh

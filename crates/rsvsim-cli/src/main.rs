@@ -8,6 +8,7 @@ mod debug;
 mod doctor;
 mod help;
 mod init;
+mod install;
 mod output;
 mod ports;
 mod render;
@@ -119,7 +120,16 @@ fn main() -> ExitCode {
                 window,
             },
         ),
-        Command::Setup { yes, cxx } => setup::run(json, *yes, cxx.as_deref()),
+        Command::Setup {
+            yes,
+            cxx,
+            install,
+            docker,
+        } => match (install, json) {
+            (true, true) => Err("--install doesn't work with --json".into()),
+            (true, false) => install::run(*yes, cxx.as_deref(), *docker),
+            (false, _) => setup::run(json, *yes, cxx.as_deref()),
+        },
         Command::Config { action } => match action {
             ConfigAction::Show => config::show(json),
             ConfigAction::Edit => config::edit(json),

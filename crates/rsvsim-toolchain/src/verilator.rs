@@ -9,8 +9,9 @@ use serde::Serialize;
 
 use crate::{cxx::InstallHint, os};
 
-/// The oldest Verilator rSVsim supports (the same as Marlin 0.21.1).
-pub const MINIMUM_VERSION: (u32, u32) = (5, 25);
+/// The oldest Verilator rSVsim supports: the first with `--make json`, which
+/// the build driver reads. (Marlin 0.21.1 alone would take 5.025.)
+pub const MINIMUM_VERSION: (u32, u32) = (5, 36);
 
 /// A Verilator found on this computer.
 #[derive(Clone, Debug, Serialize)]
@@ -43,6 +44,11 @@ pub fn parse_version(line: &str) -> Option<(u32, u32)> {
     Some((major.parse().ok()?, minor.parse().ok()?))
 }
 
+/// Where `rsvsim setup --install` puts a Verilator it builds itself.
+pub fn own_prefix() -> Option<PathBuf> {
+    Some(os::home_dir()?.join(".local/opt/verilator"))
+}
+
 /// Candidate executables: `tools.verilator` from the config first, then
 /// `verilator_bin` and `verilator` on PATH and in the usual folders.
 pub fn find_candidates(
@@ -63,6 +69,7 @@ pub fn find_candidates(
         dirs.push("/opt/homebrew/bin".into());
         dirs.push("/usr/local/bin".into());
     }
+    dirs.extend(own_prefix().map(|p| p.join("bin")));
     if cfg!(windows) {
         for d in [r"C:\msys64\ucrt64\bin", r"C:\msys64\mingw64\bin"] {
             dirs.push(d.into());
@@ -141,12 +148,16 @@ pub fn install_hints() -> Vec<InstallHint> {
         description: d.into(),
         command: c.iter().map(|s| s.to_string()).collect(),
     };
-    if cfg!(target_os = "macos") {
+    let mut hints = vec![h(
+        "rSVsim installs it for you",
+        &["rsvsim", "setup", "--install"],
+    )];
+    hints.extend(if cfg!(target_os = "macos") {
         vec![h("Homebrew", &["brew", "install", "verilator"])]
     } else if cfg!(windows) {
         vec![
             h(
-                "MSYS2's package, in the \"MSYS2 UCRT64\" shell (rSVsim needs 5.025 or newer; `rsvsim doctor` checks)",
+                "MSYS2's package, in the \"MSYS2 UCRT64\" shell (rSVsim needs 5.036 or newer; `rsvsim doctor` checks)",
                 &[
                     "pacman",
                     "-S",
@@ -161,7 +172,7 @@ pub fn install_hints() -> Vec<InstallHint> {
     } else {
         vec![
             h(
-                "Your distribution's package, if it is 5.025 or newer (Ubuntu 24.04 ships 5.020: too old)",
+                "Your distribution's package, if it is 5.036 or newer (Ubuntu 26.04 and Debian 13 ship 5.032: too old)",
                 &["sudo", "apt", "install", "-y", "verilator"],
             ),
             h(
@@ -169,7 +180,8 @@ pub fn install_hints() -> Vec<InstallHint> {
                 &[],
             ),
         ]
-    }
+    });
+    hints
 }
 
 #[cfg(test)]
@@ -185,7 +197,7 @@ mod tests {
         assert_eq!(parse_version("Verilator 5.025"), Some((5, 25)));
         assert_eq!(parse_version("Verilator 6.000 devel"), Some((6, 0)));
         assert_eq!(parse_version("verilator 5.0"), None);
-        assert!((5, 20) < MINIMUM_VERSION);
+        assert!((5, 32) < MINIMUM_VERSION);
         assert!((6, 0) > MINIMUM_VERSION);
     }
 }

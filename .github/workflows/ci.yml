@@ -62,7 +62,7 @@ jobs:
         with:
           report_paths: ${{ runner.temp }}/junit.xml
 
-  # Ubuntu's own Verilator is too old (5.020; Marlin needs 5.025+), so the
+  # Ubuntu's own Verilator is too old (5.020; rSVsim needs 5.036+), so the
   # Linux job runs in Verilator's official image (Ubuntu 24.04, g++ 13).
   linux:
     runs-on: ubuntu-latest

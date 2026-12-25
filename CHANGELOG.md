@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.4
+
+- `rsvsim setup --install` installs Verilator and a C++ compiler on Linux, macOS and Windows, or
+  sets up Docker with `--docker`, and ends with a test simulation. On Ubuntu 22.04 to 26.04 and
+  Debian 12 and 13 it builds Verilator 5.054, because theirs is too old.
+- Verilator 5.036 is the oldest that works, not 5.025: `rsvsim setup` and `doctor` now say so
+  instead of failing later with "Unknown --make system".
+- Fedora: its Verilator package works (rSVsim didn't find its folder).
+
 ## 0.1.3
 
 - One command installs rSVsim on Linux and macOS, and updates it (see README.md).

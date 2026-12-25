@@ -34,8 +34,20 @@ const PAGES: &[Page] = &[
         path: "setup",
         details: "\
 Finds and checks the C++ compiler and Verilator, then saves the choice to
-~/.rsvsimrc. Nothing is installed: it prints how to get what is missing.",
-        examples: &["rsvsim setup", "rsvsim setup --yes --cxx g++-13"],
+~/.rsvsimrc.
+
+With --install it first installs what is missing, with your system's own
+tools (apt, dnf, pacman, Homebrew, winget and MSYS2), and ends with a small
+test simulation. It shows the commands and asks before it runs them. On
+Ubuntu and Debian releases whose Verilator is too old (22.04 to 26.04, 12 and
+13) it builds a newer one in ~/.local/opt/verilator. With --docker it sets up
+Docker instead.",
+        examples: &[
+            "rsvsim setup --install",
+            "rsvsim setup --install --docker",
+            "rsvsim setup",
+            "rsvsim setup --yes --cxx g++-13",
+        ],
     },
     Page {
         path: "doctor",
@@ -214,7 +226,7 @@ const OVERVIEW_TOP: &str = "\
 usage: rsvsim <command> [arguments]
 
 Examples:
-  rsvsim setup                 first: find the C++ compiler and Verilator
+  rsvsim setup --install       first: get the C++ compiler and Verilator
   rsvsim init                  then, in a folder of .sv files
   rsvsim run                   build and run the testbench
   rsvsim run --backend docker  the same without Verilator installed

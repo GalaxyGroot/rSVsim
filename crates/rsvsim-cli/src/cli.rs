@@ -34,6 +34,12 @@ pub enum Command {
         /// Check and use this compiler (a path or a name on PATH).
         #[arg(long)]
         cxx: Option<String>,
+        /// First install what is missing (shows the commands and asks).
+        #[arg(long)]
+        install: bool,
+        /// With --install: simulate in Docker instead.
+        #[arg(long, requires = "install", conflicts_with = "cxx")]
+        docker: bool,
     },
     /// Show, edit or set values in .rsvsimrc.
     Config {
