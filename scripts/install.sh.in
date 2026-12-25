@@ -1,0 +1,141 @@
+#!/bin/sh
+# SPDX-License-Identifier: MPL-2.0
+# Install rSVsim on Linux and macOS, for this user only (no sudo):
+#
+#   curl -fsSL https://github.com/GalaxyGroot/rSVsim/releases/latest/download/install.sh | sh
+#
+# The release workflow makes install.sh from install.sh.in: it fills in the
+# version and the sha256 of each package. Run it again to update. It writes:
+#   ~/.local/opt/rSVsim        the package
+#   ~/.local/bin                the commands rsvsim and rsvsim-vision
+#   macOS: ~/Applications/rsvsim-vision.app
+#   Linux: ~/.local/share/applications/rsvsim-vision.desktop
+# To remove rSVsim, delete these.
+set -eu
+
+VERSION="@VERSION@"
+SHA_LINUX_X86_64="@SHA_LINUX_X86_64@"
+SHA_MACOS_ARM64="@SHA_MACOS_ARM64@"
+SHA_MACOS_X86_64="@SHA_MACOS_X86_64@"
+URL="https://github.com/GalaxyGroot/rSVsim/releases/download/v$VERSION"
+
+say() { printf '%s\n' "$*"; }
+fail() { printf 'rSVsim: %s\n' "$*" >&2; exit 1; }
+
+fetch() { # url file
+  if command -v curl > /dev/null 2>&1; then
+    curl -fsSL -o "$2" "$1"
+  elif command -v wget > /dev/null 2>&1; then
+    wget -qO "$2" "$1"
+  else
+    fail "curl or wget is needed"
+  fi
+}
+
+sha256() { # file
+  if command -v sha256sum > /dev/null 2>&1; then
+    sha256sum "$1" | cut -d' ' -f1
+  else
+    shasum -a 256 "$1" | cut -d' ' -f1
+  fi
+}
+
+# launcher <command> <program>: a small script, not a link: macOS gives a
+# program started through a link the link's folder, not its own
+launcher() {
+  quoted=$(printf '%s' "$2" | sed "s/'/'\\\\''/g")
+  printf "#!/bin/sh\nexec '%s' \"\$@\"\n" "$quoted" > "$tmp/$1"
+  chmod 755 "$tmp/$1"
+  mv -f "$tmp/$1" "$bin/$1"
+}
+
+# replace <new> <place>: the old one is put back if the new one can't be moved in
+replace() {
+  rm -rf "$2.old"
+  if [ -e "$2" ]; then mv "$2" "$2.old"; fi
+  if ! mv "$1" "$2"; then
+    if [ -e "$2.old" ]; then mv "$2.old" "$2"; fi
+    fail "could not write $2"
+  fi
+  rm -rf "$2.old"
+}
+
+# everything is in a function, called on the last line: a download that stops
+# half-way runs nothing
+main() {
+  case "$(uname -s)" in
+    Linux) os=linux ;;
+    Darwin) os=macos ;;
+    *) fail "this installer is for Linux and macOS; on Windows use the .zip" ;;
+  esac
+  arch=$(uname -m)
+  # a shell under Rosetta says x86_64 on Apple silicon
+  if [ $os = macos ] && [ "$(sysctl -n hw.optional.arm64 2> /dev/null)" = 1 ]; then arch=arm64; fi
+  case "$os-$arch" in
+    linux-x86_64) system=linux-x86_64 sum=$SHA_LINUX_X86_64 ;;
+    macos-arm64) system=macos-arm64 sum=$SHA_MACOS_ARM64 ;;
+    macos-x86_64) system=macos-x86_64 sum=$SHA_MACOS_X86_64 ;;
+    *) fail "there is no package for $os $arch" ;;
+  esac
+  name="rSVsim-v$VERSION-$system"
+
+  opt="$HOME/.local/opt"
+  bin="$HOME/.local/bin"
+  apps="$HOME/Applications"
+  mkdir -p "$opt" "$bin"
+  tmp=$(mktemp -d "$opt/.rSVsim.XXXXXX")
+  trap 'rm -rf "$tmp"' EXIT
+  trap 'exit 130' INT TERM
+
+  say "Downloading $name ..."
+  fetch "$URL/$name.tar.gz" "$tmp/package" || fail "download failed: $URL/$name.tar.gz"
+  [ "$(sha256 "$tmp/package")" = "$sum" ] || fail "the download is damaged (wrong sha256); nothing was installed"
+  tar -xzf "$tmp/package" -C "$tmp" || fail "could not unpack the download"
+  new="$tmp/$name"
+
+  # run it once before it replaces an installed version
+  "$new/rsvsim" --version > /dev/null || fail "this system is too old for rSVsim (Linux needs glibc 2.35: Ubuntu 22.04, Debian 12 or newer)"
+
+  if [ $os = macos ]; then
+    mkdir -p "$apps"
+    replace "$new/rsvsim-vision.app" "$apps/rsvsim-vision.app"
+    replace "$new" "$opt/rSVsim"
+    launcher rsvsim "$opt/rSVsim/rsvsim"
+    launcher rsvsim-vision "$apps/rsvsim-vision.app/Contents/MacOS/rsvsim-vision"
+  else
+    replace "$new" "$opt/rSVsim"
+    launcher rsvsim "$opt/rSVsim/rsvsim"
+    launcher rsvsim-vision "$opt/rSVsim/rsvsim-vision"
+    menu="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+    mkdir -p "$menu"
+    cat > "$menu/rsvsim-vision.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=rSVsim vision
+Comment=Waveform viewer
+Exec="$bin/rsvsim-vision"
+Icon=$opt/rSVsim/assets/logo/rsvsim-vision-indigo.svg
+Terminal=false
+Categories=Development;Electronics;
+EOF
+  fi
+
+  say ""
+  say "rSVsim $VERSION is installed."
+  say "Verilator is not included. To simulate, do one of these:"
+  say "  - install Docker, then run: rsvsim config set build.backend docker"
+  say "  - install Verilator 5.025 or newer and a C++ compiler, then run: rsvsim setup"
+  say "Not sure what is missing? Run: rsvsim doctor"
+  case ":$PATH:" in
+    *":$bin:"*) ;;
+    *)
+      rc=.bashrc
+      case "${SHELL:-}" in */zsh) rc=.zshrc ;; esac
+      say ""
+      say "$bin is not on your PATH yet. Run this, then open a new terminal:"
+      say "  echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> ~/$rc"
+      ;;
+  esac
+}
+
+main

@@ -12,21 +12,37 @@ Powered by <a href="https://verilator.org">Verilator</a>. Windows, Linux and mac
 
 ## Quick start
 
-**1. Install rSVsim.** Download the archive for your system from
+**1. Install rSVsim.**
+
+macOS and Linux (x86_64, Ubuntu 22.04 or newer):
+
+```sh
+{ curl -fsSL https://github.com/GalaxyGroot/rSVsim/releases/latest/download/install.sh 2>/dev/null || wget -qO- https://github.com/GalaxyGroot/rSVsim/releases/latest/download/install.sh; } | sh
+```
+
+Run it again to update. It needs no `sudo`: everything goes into your home folder.
+
+Windows: download the `.zip` from
 [Releases](https://github.com/GalaxyGroot/rSVsim/releases), unpack it and add the folder to
 your PATH.
 
-**2. Choose how to simulate.**
+**2. Choose how to simulate.** Verilator is not part of rSVsim, on any system. Use one of these:
 
 - **Docker, the easiest:** install [Docker](https://www.docker.com) and run
-  `rsvsim config set build.backend docker`.
-- **Verilator on your machine (5.025 or newer):** install it, then run `rsvsim setup`.
+  `rsvsim config set build.backend docker`. You don't install Verilator.
+- **Verilator on your machine (5.025 or newer):** install it with a C++ compiler, then run
+  `rsvsim setup`. It finds both and saves them in `~/.rsvsimrc`.
 
   | System | Install |
   |---|---|
   | macOS | `xcode-select --install` and `brew install verilator` |
+  | Ubuntu 25.04+, Debian 13+ | `sudo apt install verilator g++` |
+  | Ubuntu 22.04 and 24.04, Debian 12 | rSVsim runs, but their Verilator is too old: use Docker |
+  | Fedora | `sudo dnf install verilator gcc-c++` |
   | Windows | in [MSYS2](https://www.msys2.org) UCRT64: `pacman -S mingw-w64-ucrt-x86_64-verilator mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-lz4` |
-  | Linux | your distribution's `verilator` and `g++`; if Verilator is too old, use Docker |
+
+  Verilator in an unusual folder? Tell rSVsim where it is:
+  `rsvsim config set tools.verilator /path/to/bin/verilator`
 
 **3. Run the example.**
 
@@ -50,6 +66,17 @@ rsvsim run
 ```
 
 Something missing? `rsvsim doctor` tells you what, and how to fix it.
+
+<details><summary>Install by hand, or remove</summary>
+
+- **By hand:** unpack the archive from
+  [Releases](https://github.com/GalaxyGroot/rSVsim/releases) and add its folder to your PATH.
+- **Remove:** delete `~/.local/opt/rSVsim`, `~/.local/bin/rsvsim` and
+  `~/.local/bin/rsvsim-vision`, and on macOS `~/Applications/rsvsim-vision.app`, on Linux
+  `~/.local/share/applications/rsvsim-vision.desktop`. Your settings are in `~/.rsvsimrc`.
+- Linux needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12).
+
+</details>
 
 ## Main features
 

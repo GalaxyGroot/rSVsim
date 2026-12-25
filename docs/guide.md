@@ -8,12 +8,13 @@ Linux and macOS through one command-line tool, `rsvsim`, and test HDL modules fr
 No make or Perl is needed: rsvsim runs `verilator_bin` and your C++ compiler itself. With
 `--backend docker`, only Docker is needed.
 
-**Status: 0.1.2, tested on macOS.** Linux and Windows (MinGW-w64) run the same tests in CI
+**Status: 0.1.3, tested on macOS.** Linux and Windows (MinGW-w64) run the same tests in CI
 (`.github/workflows/ci.yml`).
 
 ## Install
 
-Download the archive for your system from the GitHub release, unpack it and put `rsvsim` and
+On macOS and Linux the README's one-line command installs `rsvsim` and `rsvsim-vision`. By hand:
+download the archive for your system from the GitHub release, unpack it and put `rsvsim` and
 `rsvsim-vision` (the waveform window) together on your PATH. On macOS the window comes as
 `rsvsim-vision.app`: keep it next to `rsvsim` or drag it to Applications (`rsvsim vision`
 finds it in both places). The app is signed ad hoc, not by an Apple developer ID, so the first

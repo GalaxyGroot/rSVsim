@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.3
+
+- One command installs rSVsim on Linux and macOS, and updates it (see README.md).
+
 ## 0.1.2
 
 - `rsvsim-vision`: analog signals fill the window, with a value axis and grid. Merge signals
