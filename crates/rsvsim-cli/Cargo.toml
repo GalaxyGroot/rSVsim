@@ -1,0 +1,28 @@
+[package]
+name = "rsvsim-cli"
+description = "The rsvsim command-line tool"
+license = "MPL-2.0" # U3: the plan's recommendation, applied 2026-12-24 (nothing published yet)
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "rsvsim"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+rsvsim-cond.workspace = true
+rsvsim-toolchain.workspace = true
+rsvsim-hdl.workspace = true
+rsvsim-project.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rsvsim-wave.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+winresource.workspace = true

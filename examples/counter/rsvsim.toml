@@ -1,0 +1,17 @@
+# rSVsim example project. Try, from this folder:
+#   rsvsim lint
+#   rsvsim run                 (writes counter.vcd: see `trace` below)
+#   rsvsim run --watch         (edit tb/tb_counter.sv and save)
+#   rsvsim run --verbose       (shows commands and Verilator's end-of-run report)
+#   rsvsim cov                 (coverage summary; annotated sources in build/)
+#   rsvsim wave                (opens counter.vcd in Surfer or GTKWave)
+#   rsvsim wave query q --at 112ns, or --first "q==5"   (read the trace here)
+#   rsvsim plot clk q q:analog -o build/q.png             (or .svg, .html)
+#   rsvsim test-sv             (runs the testbench as a test; --junit report.xml for CI)
+#   rsvsim clean
+top = "tb_counter"
+sources = ["rtl/*.sv", "tb/*.sv"]
+
+[build]
+timing = true
+trace = "vcd"   # the testbench's $dumpfile/$dumpvars need tracing on

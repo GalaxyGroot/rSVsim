@@ -1,0 +1,13 @@
+[package]
+name = "rsvsim-verilog"
+description = "Verilog/SystemVerilog support for rSVsim (fork of marlin-verilog)"
+license = "MPL-2.0" # forked from Marlin 0.21.1 (MPL-2.0)
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+rsvsim-verilog-macro.workspace = true
+rsvsim-verilator.workspace = true
+libloading.workspace = true

@@ -1,0 +1,471 @@
+//! `rsvsim-vision`: rsvsim's waveform viewer window (P8b, plan 4d). Usually
+//! started through `rsvsim vision [file]`.
+
+mod app;
+mod export;
+mod help;
+mod icon;
+#[cfg(test)]
+#[allow(dead_code)] // files() is for examples/icons.rs
+mod icon_files;
+mod live;
+mod liveview;
+mod model;
+mod native_menu;
+mod settings;
+mod theme;
+mod window;
+mod xyview;
+
+use std::{path::PathBuf, process::ExitCode};
+
+use clap::Parser;
+use rsvsim_wave::{Source, csv::unit_zs, plot::resolve_specs};
+
+#[derive(Parser)]
+#[command(
+    name = "rsvsim-vision",
+    version,
+    about = "rsvsim's waveform viewer: browse, zoom, cursors, measure (VCD, FST, CSV, ngspice raw)"
+)]
+struct Args {
+    /// The .vcd, .fst, .csv or ngspice .raw file.
+    #[arg(required_unless_present = "live")]
+    file: Option<PathBuf>,
+    /// Signals to show at start (any end of a name, `scope.*`, `:hex`/`:dec`/
+    /// `:bin`/`:analog`/`:digital`), repeatable.
+    #[arg(long = "add", value_name = "SIGNAL")]
+    add: Vec<String>,
+    /// A session file (default: <file>.vision.toml when it exists).
+    #[arg(long)]
+    session: Option<PathBuf>,
+    /// Time unit of a CSV file whose time column names none.
+    #[arg(long, default_value = "ns")]
+    time_unit: String,
+    /// Save a PNG of the window after it is drawn, then quit (for checks and
+    /// documentation).
+    #[arg(long, value_name = "PNG")]
+    screenshot: Option<PathBuf>,
+    /// Put cursor A (and B) at these times, e.g. `25ns,65ns`.
+    #[arg(long, value_name = "A[,B]")]
+    cursors: Option<String>,
+    /// Window size, e.g. 1400x800.
+    #[arg(long, default_value = "1400x820")]
+    size: String,
+    /// Load the file and session, print a summary as JSON and quit (no window).
+    #[arg(long)]
+    check: bool,
+    /// Write the shown lanes as a plot and quit (no window); the extension
+    /// picks the format: .pdf, .svg, .ps/.eps or .png.
+    #[arg(long, value_name = "FILE")]
+    export: Option<PathBuf>,
+    /// A derived signal `NAME=EXPR` shown as a lane (e.g. `diff=a-b`,
+    /// `low=q[3:0]`, `hot=temp > 80`), repeatable.
+    #[arg(long = "expr", value_name = "NAME=EXPR")]
+    exprs: Vec<String>,
+    /// A second file to compare with (differences are marked).
+    #[arg(long, value_name = "FILE")]
+    compare: Option<PathBuf>,
+    /// A simulation log whose `[time] %Error ...` lines become markers.
+    #[arg(long, value_name = "FILE")]
+    log: Option<PathBuf>,
+    /// Which analysis of an ngspice raw file: tran, dc, ac, noise, or part of
+    /// its name (default: a transient one, else the first with data). DC/AC
+    /// open in the sweep view; --add then takes `vdb(out)`, `vp(out)`,
+    /// `v(out):phase`, ... and --cursors x values like `1k,1MEG`.
+    #[arg(long)]
+    analysis: Option<String>,
+    /// Live debugging: run the debugger command given after `--` (normally
+    /// `rsvsim debug --machine ...`, which `rsvsim debug --gui` starts).
+    #[arg(long, conflicts_with = "file")]
+    live: bool,
+    /// A debugger command to run first with --live (`step 5`, `b q==3`,
+    /// `continue`), repeatable; --check/--screenshot run after them.
+    #[arg(long = "run", value_name = "CMD", requires = "live")]
+    run: Vec<String>,
+    /// The bottom tab to show at start with --live (console, breakpoints,
+    /// source); for screenshots.
+    #[arg(long, hide = true, requires = "live")]
+    tab: Option<String>,
+    /// Colours for this run: light, dark, classic or system (Settings…
+    /// changes the saved default, `vision.theme` in .rsvsimrc).
+    #[arg(long, value_name = "THEME")]
+    theme: Option<String>,
+    /// Open the Help window at start (for screenshots).
+    #[arg(long, hide = true)]
+    help_window: bool,
+    /// Open the Settings window at start (for screenshots).
+    #[arg(long, hide = true)]
+    settings_window: bool,
+    /// Open the Export window at start (for screenshots).
+    #[arg(long, hide = true)]
+    export_window: bool,
+    /// Which window --screenshot captures: main, help, about, debug,
+    /// analysis.
+    #[arg(long, hide = true)]
+    shot_window: Option<String>,
+    /// Start with these panels in their own window: debug, analysis.
+    #[arg(long, hide = true, value_delimiter = ',')]
+    pop: Vec<String>,
+    /// The debugger command line (after `--`).
+    #[arg(last = true)]
+    command: Vec<String>,
+}
+
+fn run() -> Result<(), String> {
+    let a = Args::parse();
+    if let Some(t) = &a.theme
+        && theme::Theme::parse(t).is_none()
+    {
+        return Err(format!("--theme {t}: use light, dark, classic or system"));
+    }
+    if a.live {
+        return run_live(&a);
+    }
+    let file = match a.file.clone() {
+        Some(f) => f,
+        // started from Finder, the Dock or Explorer (the .app, the .exe):
+        // ask for a file; Cancel quits
+        None if !a.check && a.export.is_none() && a.screenshot.is_none() => {
+            match help::pick_waveform(None) {
+                Some(f) => f,
+                None => return Ok(()),
+            }
+        }
+        None => return Err("give a waveform file".into()),
+    };
+    // DC/AC analyses of raw files: the sweep view (xyview.rs)
+    if let Some(plot) = xyview::xy_for(&file, a.analysis.as_deref())? {
+        return xyview::run(
+            plot,
+            xyview::Opts {
+                file: &file,
+                add: &a.add,
+                cursors: a.cursors.as_deref(),
+                check: a.check,
+                export: a.export.as_deref(),
+                screenshot: a.screenshot.clone(),
+                size: &a.size,
+                help: a.help_window,
+                settings: settings(&a)?,
+            },
+        );
+    }
+    let csv_unit = unit_zs(&a.time_unit).ok_or_else(|| {
+        format!("--time-unit {}: use s, ms, us, ns, ps or fs", a.time_unit)
+    })?;
+    let source = Source::open(&file, csv_unit)?;
+    let mut m = model::Model::new(source);
+    m.csv_unit = csv_unit;
+    let mut messages = Vec::new();
+    let session = a.session.clone().or_else(|| {
+        let p = model::session_path(&file);
+        p.is_file().then_some(p)
+    });
+    if let Some(p) = &session {
+        let s = model::Model::load_session(p)?;
+        let problems = m.apply(&s);
+        messages.push(format!("session {}", p.display()));
+        messages.extend(problems);
+    }
+    if !a.add.is_empty() {
+        for (name, style) in resolve_specs(&m.names, &a.add)? {
+            m.add_styled(
+                std::slice::from_ref(&name),
+                None,
+                model::style_name(style),
+            );
+        }
+    }
+    for spec in &a.exprs {
+        let (name, text) = rsvsim_wave::expr::parse_named(spec)?;
+        m.add_expr(&name, &text)
+            .map_err(|e| format!("--expr {spec}: {e}"))?;
+    }
+    if let Some(p) = &a.compare {
+        m.open_compare(p)
+            .map_err(|e| format!("--compare {}: {e}", p.display()))?;
+    }
+    if let Some(p) = &a.log {
+        m.load_log(p)?;
+    }
+    if let Some(c) = &a.cursors {
+        let mut it = c.split(',').map(|t| {
+            rsvsim_wave::parse_time(t.trim(), m.source.unit(csv_unit))
+                .map_err(|e| format!("--cursors {c}: {e}"))
+        });
+        m.cursor_a = it.next().transpose()?;
+        m.cursor_b = it.next().transpose()?;
+    }
+    if m.lanes.iter().all(|l| l.expr.is_some()) && m.names.len() <= 12 {
+        // small files: show everything (derived lanes from --expr go last)
+        let names = m.names.clone();
+        m.add(&names, None);
+        m.lanes.sort_by_key(|l| l.expr.is_some());
+    }
+    if a.check {
+        let summary = serde_json::json!({
+            "ok": true,
+            "file": m.source.path(),
+            "signals": m.names.len(),
+            "end": rsvsim_wave::format_time(m.end),
+            "lanes": m.lanes.iter().enumerate().map(|(i, l)| serde_json::json!({
+                "name": l.name, "style": model::style_name(m.style(i)),
+                "expr": l.expr,
+            })).collect::<Vec<_>>(),
+            "scopes": m.tree.scopes.keys().collect::<Vec<_>>(),
+            "compare": m.compare.as_ref().map(|c| serde_json::json!({
+                "file": c.path,
+                "differences": m.difference_count(),
+                "first_difference": c.diffs.values().flatten().map(|d| d.0).min()
+                    .map(rsvsim_wave::format_time),
+                "missing": c.missing,
+            })),
+            "markers": m.markers.iter().map(|k| serde_json::json!({
+                "time": rsvsim_wave::format_time(k.time),
+                "level": k.level.name(),
+                "text": k.text,
+            })).collect::<Vec<_>>(),
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&summary).unwrap_or_default()
+        );
+        return Ok(());
+    }
+    if let Some(p) = &a.export {
+        let svg = m.export_svg(1200)?;
+        app::write_export(&svg, p)?;
+        println!("wrote {}", p.display());
+        return Ok(());
+    }
+    size(&a)?;
+    let title = format!(
+        "rsvsim vision — {}",
+        file.file_name()
+            .map_or_else(String::new, |f| f.to_string_lossy().into_owned())
+    );
+    let start = app::Start {
+        screenshot: a.screenshot.clone(),
+        messages,
+        help: a.help_window,
+        shot_window: a.shot_window.clone(),
+        pop: a.pop.clone(),
+        settings: settings(&a)?,
+    };
+    let mut app = app::App::new(m, start);
+    app.export.open = a.export_window;
+    open_window(&title, &a, app)
+}
+
+/// `--live`: start the debugger, run `--run` commands, then show the window
+/// (or print a summary with --check).
+fn run_live(a: &Args) -> Result<(), String> {
+    size(a)?;
+    let mut live = live::Live::start(&a.command)?;
+    live.poll();
+    for c in &a.run {
+        live.send(c);
+    }
+    live.settle();
+    let st = &live.state;
+    let source = Source::Samples {
+        path: PathBuf::from(format!("{} (live)", st.top)),
+        sigs: st.hist.clone(),
+    };
+    let mut m = model::Model::new(source);
+    // the shallowest signals first (the testbench's own), up to 16 lanes
+    let mut names = m.names.clone();
+    names.sort_by_key(|n| n.matches('.').count());
+    names.truncate(16);
+    let order: Vec<String> = m
+        .names
+        .iter()
+        .filter(|n| names.contains(n))
+        .cloned()
+        .collect();
+    m.add(&order, None);
+    for spec in &a.add {
+        for (name, style) in
+            resolve_specs(&m.names, std::slice::from_ref(spec))?
+        {
+            m.add_styled(
+                std::slice::from_ref(&name),
+                None,
+                model::style_name(style),
+            );
+        }
+    }
+    for spec in &a.exprs {
+        let (name, text) = rsvsim_wave::expr::parse_named(spec)?;
+        m.add_expr(&name, &text)
+            .map_err(|e| format!("--expr {spec}: {e}"))?;
+    }
+    let mut lv = liveview::LiveView::new(live);
+    lv.popped = a.pop.iter().any(|p| p == "debug");
+    lv.sync(&mut m);
+    if let Some(t) = &a.tab {
+        lv.set_tab(t)?;
+    }
+    m.view = liveview::follow_view(m.end);
+    m.cursor_a = Some(lv.now());
+    if a.check {
+        let st = &lv.live.state;
+        let now = st.now();
+        let summary = serde_json::json!({
+            "ok": true,
+            "live": st.top,
+            "time": rsvsim_wave::format_time(now),
+            "slot": st.slot,
+            "running": st.running,
+            "status": st.status(),
+            "signals": st.signals.len(),
+            "sources": st.sources,
+            "points": st.points.iter().map(|p| serde_json::json!({
+                "id": p.id, "kind": p.kind, "text": p.text,
+            })).collect::<Vec<_>>(),
+            "lanes": m.lanes.iter().enumerate().map(|(i, l)| serde_json::json!({
+                "name": l.name, "value": m.value_text(i, now),
+                "changes": m.sigs.get(&l.name).map_or(0, |s| s.changes.len()),
+            })).collect::<Vec<_>>(),
+            "console": st.console.iter().map(|(k, t)| format!("{k:?}: {t}"))
+                .collect::<Vec<_>>(),
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&summary).unwrap_or_default()
+        );
+        return Ok(());
+    }
+    let title = format!("rsvsim vision — debug {}", lv.live.state.top);
+    let start = app::Start {
+        screenshot: a.screenshot.clone(),
+        messages: Vec::new(),
+        help: a.help_window,
+        shot_window: a.shot_window.clone(),
+        pop: a.pop.clone(),
+        settings: settings(a)?,
+    };
+    let mut app = app::App::new(m, start);
+    app.live = Some(lv);
+    open_window(&title, a, app)
+}
+
+/// Window size from `--size`.
+fn size(a: &Args) -> Result<(f32, f32), String> {
+    a.size
+        .split_once('x')
+        .and_then(|(w, h)| {
+            Some((w.parse::<f32>().ok()?, h.parse::<f32>().ok()?))
+        })
+        .ok_or_else(|| format!("--size {}: write it like 1400x820", a.size))
+}
+
+/// Run the window; report the screenshot when one was asked for.
+/// The saved Settings (`[vision]` in .rsvsimrc), with --theme for this run;
+/// the icon colour is chosen before any window opens.
+fn settings(a: &Args) -> Result<settings::Settings, String> {
+    // --check/--export open no window: don't read .rsvsimrc for them
+    let headless = a.check || a.export.is_some();
+    let loaded = if headless {
+        Ok(settings::Prefs::default())
+    } else {
+        settings::Prefs::load()
+    };
+    let (mut prefs, note) = match loaded {
+        Ok(p) => (p, Ok(String::new())),
+        Err(e) => (settings::Prefs::default(), Err(e)),
+    };
+    if let Some(t) = &a.theme {
+        prefs.theme = theme::Theme::parse(t).ok_or_else(|| {
+            format!("--theme {t}: use light, dark, classic or system")
+        })?;
+    }
+    icon::choose(prefs.icon);
+    let mut s = settings::Settings::new(prefs, note);
+    s.open = a.settings_window;
+    Ok(s)
+}
+
+/// The main window's viewport: title, size and icon.
+pub fn viewport(title: &str, w: f32, h: f32) -> eframe::egui::ViewportBuilder {
+    let b = eframe::egui::ViewportBuilder::default()
+        .with_title(title)
+        .with_inner_size([w, h]);
+    match icon::window_icon() {
+        Some(i) => b.with_icon(i),
+        None => b,
+    }
+}
+
+fn open_window(title: &str, a: &Args, app: app::App) -> Result<(), String> {
+    let (w, h) = size(a)?;
+    let options = eframe::NativeOptions {
+        viewport: viewport(title, w, h),
+        ..Default::default()
+    };
+    let result = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let r2 = result.clone();
+    native_menu::no_window_tabs();
+    eframe::run_native(
+        title,
+        options,
+        Box::new(move |cc| {
+            theme::fonts(&cc.egui_ctx);
+            app.settings.frame(&cc.egui_ctx);
+            Ok(Box::new(Wrapper { app, result: r2 }))
+        }),
+    )
+    .map_err(|e| format!("can't open the window: {e}"))?;
+    if a.screenshot.is_some() {
+        let r = result.lock().ok().and_then(|mut g| g.take());
+        match r {
+            Some(Ok(p)) => eprintln!("wrote {}", p.display()),
+            Some(Err(e)) => return Err(e),
+            None => {
+                return Err("the window closed before the screenshot".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Passes the screenshot result out of the window.
+struct Wrapper {
+    app: app::App,
+    result: std::sync::Arc<std::sync::Mutex<Option<Result<PathBuf, String>>>>,
+}
+
+impl eframe::App for Wrapper {
+    fn update(
+        &mut self,
+        ctx: &eframe::egui::Context,
+        frame: &mut eframe::Frame,
+    ) {
+        self.app.update(ctx, frame);
+        if let Some(r) = self.app.shot.result.take()
+            && let Ok(mut g) = self.result.lock()
+        {
+            *g = Some(r);
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e}");
+            // no arguments: started from Finder/Explorer, where nobody
+            // sees stderr
+            if std::env::args_os().len() <= 1 {
+                rfd::MessageDialog::new()
+                    .set_level(rfd::MessageLevel::Error)
+                    .set_title("rsvsim vision")
+                    .set_description(&e)
+                    .show();
+            }
+            ExitCode::FAILURE
+        }
+    }
+}

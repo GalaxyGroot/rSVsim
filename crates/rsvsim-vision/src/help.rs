@@ -1,0 +1,357 @@
+//! The Help and About windows and the native file dialogs, shared by the
+//! time view (`app.rs`) and the DC/AC sweep view (`xyview.rs`).
+
+use std::path::{Path, PathBuf};
+
+use crate::theme::p;
+use eframe::egui::{self, RichText};
+
+/// Width of the keys column in the Help window.
+const KEY_W: f32 = 290.0;
+
+/// One section of the help: a title and (keys, what they do) rows.
+pub struct Section {
+    pub title: &'static str,
+    pub rows: &'static [(&'static str, &'static str)],
+}
+
+/// Cmd on macOS, Ctrl elsewhere (for menu shortcut labels).
+pub fn cmd(key: &str) -> String {
+    if cfg!(target_os = "macos") {
+        format!("⌘{key}")
+    } else {
+        format!("Ctrl+{key}")
+    }
+}
+
+pub const MOUSE: Section = Section {
+    title: "Mouse",
+    rows: &[
+        (
+            "Left click",
+            "Put cursor A there (snaps to the nearest edge)",
+        ),
+        ("Shift + click", "Put cursor B there"),
+        ("Right click", "Menu: cursors, zoom, the lane there, export"),
+        ("Drag", "Zoom to the dragged range (B goes back)"),
+        ("Middle drag, Alt + drag", "Pan the time axis"),
+        ("Ctrl/⌘ + wheel, pinch", "Zoom around the pointer"),
+        ("Shift + wheel", "Pan"),
+        ("Wheel", "Scroll the lanes"),
+    ],
+};
+
+pub const KEYS: Section = Section {
+    title: "Keys",
+    rows: &[
+        ("+  /  −", "Zoom in / out"),
+        ("F", "Fit the whole trace"),
+        ("Z", "Zoom to cursors A..B"),
+        ("B", "Zoom back to the previous view"),
+        ("←  /  →", "Pan"),
+        ("↑  /  ↓", "Select the lane above / below"),
+        (
+            "N  /  P",
+            "Cursor A to the next / previous edge of the selected lane",
+        ),
+        ("Shift + N / P", "The same for cursor B"),
+        ("Delete", "Remove the selected lane"),
+        ("Ctrl/⌘ O", "Open a file"),
+        ("Ctrl/⌘ S", "Save the session"),
+        ("Ctrl/⌘ ,", "Settings: theme and icon colour"),
+        ("Ctrl/⌘ Q", "Quit"),
+    ],
+};
+
+pub const LANES: Section = Section {
+    title: "Signals and lanes",
+    rows: &[
+        (
+            "Tree: double-click",
+            "Add a signal; on a scope, all its signals as a group",
+        ),
+        ("Tree: right-click a scope", "Add all its signals"),
+        (
+            "Lane name: right-click",
+            "Hex / dec / bin / analog / digital, colour, order, groups, remove",
+        ),
+        ("Name column", "Each lane's value at cursor A"),
+        ("Status bar", "A, B, Δt and 1/Δt"),
+    ],
+};
+
+pub const FILES: Section = Section {
+    title: "Files and sessions",
+    rows: &[
+        (
+            "File ▸ Open…",
+            "A VCD, FST, CSV or ngspice raw file (DC/AC opens in its own window)",
+        ),
+        (
+            "File ▸ Save session",
+            "Lanes, styles, view, cursors, derived signals, compared file and log in <file>.vision.toml (loaded automatically next time)",
+        ),
+        ("File ▸ Save screenshot…", "The window as a PNG"),
+    ],
+};
+
+pub const ANALYSIS: Section = Section {
+    title: "Analysis panel (View ▸ Analysis)",
+    rows: &[
+        (
+            "Derived signal",
+            "A lane computed from others: diff = a - b, low = q[3:0], sel ? x : y",
+        ),
+        (
+            "Search",
+            "Jump to where a condition becomes true: q == 5 && valid",
+        ),
+        (
+            "Glitches",
+            "Mark pulses shorter than a width on the selected lane",
+        ),
+        (
+            "Compare",
+            "Another run: differences shaded red; B lanes show its values",
+        ),
+        (
+            "Log markers",
+            "Warnings and errors of a simulation log on the time ruler",
+        ),
+    ],
+};
+
+pub const LIVE: Section = Section {
+    title: "Live debug (rsvsim debug --gui)",
+    rows: &[
+        ("F10", "Step one time slot"),
+        ("Shift + F10", "Step back (replays the run)"),
+        (
+            "F5",
+            "Continue to the next breakpoint, watch, $stop or the end",
+        ),
+        ("Green line", "The current simulation time"),
+        (
+            "Lane name: right-click",
+            "Watch it, or break when it equals its value at A",
+        ),
+        (
+            "Source tab",
+            "The source with each signal's value at cursor A; jumps to $stop",
+        ),
+        (
+            "Follow",
+            "Show the whole run and move cursor A to each stop",
+        ),
+    ],
+};
+
+pub const CONSOLE: Section = Section {
+    title: "Console commands",
+    rows: &[
+        ("step [N]", "Advance N time slots (s)"),
+        ("until TIME", "Run up to TIME: until 1200ns (u)"),
+        (
+            "continue",
+            "Run to a breakpoint, watch, $stop or the end (c)",
+        ),
+        (
+            "break COND",
+            "Stop when COND holds: b dut.count>=8 && err (b)",
+        ),
+        ("watch SIGNAL", "Stop when SIGNAL changes (w)"),
+        (
+            "delete [ID]",
+            "Delete a breakpoint or watch; all without ID (d)",
+        ),
+        ("info", "List breakpoints and watches (i)"),
+        ("print SIGNAL…", "Show values (p)"),
+        ("set SIGNAL VALUE", "Set a signal: set dut.count 0x40"),
+        ("signals [TEXT]", "List the signals"),
+        ("time", "The current time (t)"),
+        ("back [N]", "Step back N time slots"),
+        (
+            "!COMMAND",
+            "Run a shell command in the project folder: !ls (Stop or Ctrl+C ends it)",
+        ),
+        ("help", "The same list in the console"),
+    ],
+};
+
+pub const XY_MOUSE: Section = Section {
+    title: "Mouse",
+    rows: &[
+        ("Left click", "Put cursor A there"),
+        ("Shift + click", "Put cursor B there"),
+        ("Right click", "Menu: cursors, zoom, log x, export"),
+        ("Drag", "Zoom to the dragged range (B goes back)"),
+        ("Middle drag, Alt + drag, Shift + wheel", "Pan the x axis"),
+        ("Ctrl/⌘ + wheel, pinch", "Zoom around the pointer"),
+        ("Hover", "x and every curve's value"),
+    ],
+};
+
+pub const XY_KEYS: Section = Section {
+    title: "Keys",
+    rows: &[
+        ("+  /  −", "Zoom in / out"),
+        ("F", "Fit the whole sweep"),
+        ("B", "Zoom back to the previous view"),
+        ("←  /  →", "Pan"),
+        ("Ctrl/⌘ O", "Open a file"),
+        ("Ctrl/⌘ ,", "Settings: theme and icon colour"),
+        ("Ctrl/⌘ Q", "Quit"),
+    ],
+};
+
+pub const XY_PANELS: Section = Section {
+    title: "Panels",
+    rows: &[
+        ("Left list: double-click", "Add a panel for a vector"),
+        (
+            "Left list: right-click",
+            "Add it as dB, phase, magnitude, real or imaginary (AC)",
+        ),
+        (
+            "Panel name: right-click",
+            "Change the view, move up, remove",
+        ),
+        ("Beside each panel", "Every curve's value at cursor A"),
+        (
+            "Status bar",
+            "A, B, ΔX; on a log axis B/A in decades and octaves",
+        ),
+        ("View ▸ Log x", "Logarithmic x axis (AC)"),
+    ],
+};
+
+/// The Help window (a window of its own): sections with a heading and a
+/// two-column table.
+pub fn help_window(
+    ctx: &egui::Context,
+    open: &mut bool,
+    sections: &[&Section],
+    each_frame: &mut dyn FnMut(&egui::Context),
+) {
+    crate::window::host(
+        ctx,
+        "rsvsim-help",
+        "rsvsim vision — keyboard and mouse",
+        [680.0, 640.0],
+        open,
+        crate::window::DIALOG,
+        |ui| {
+            help_body(ui, sections);
+            each_frame(ui.ctx());
+        },
+    );
+}
+
+fn help_body(ui: &mut egui::Ui, sections: &[&Section]) {
+    for (n, s) in sections.iter().enumerate() {
+        if n > 0 {
+            ui.add_space(10.0);
+        }
+        ui.label(RichText::new(s.title).size(15.0).strong().color(p().head));
+        ui.add_space(2.0);
+        egui::Grid::new(("help", n))
+            .num_columns(2)
+            .striped(true)
+            .spacing([18.0, 4.0])
+            // one key-column width for every section, so they line up
+            .min_col_width(KEY_W)
+            .show(ui, |ui| {
+                for (k, what) in s.rows {
+                    ui.label(RichText::new(*k).monospace().color(p().key));
+                    ui.add(egui::Label::new(*what).wrap());
+                    ui.end_row();
+                }
+            });
+    }
+}
+
+/// The About window (a window of its own).
+pub fn about_window(
+    ctx: &egui::Context,
+    open: &mut bool,
+    each_frame: &mut dyn FnMut(&egui::Context),
+) {
+    crate::window::host(
+        ctx,
+        "rsvsim-about",
+        "About rsvsim vision",
+        [480.0, 220.0],
+        open,
+        crate::window::DIALOG,
+        |ui| {
+            ui.label(RichText::new("rsvsim vision").size(18.0).strong());
+            ui.label(
+                RichText::new(format!("version {}", env!("CARGO_PKG_VERSION")))
+                    .color(p().dim),
+            );
+            ui.add_space(6.0);
+            ui.label("The waveform window of rSVsim: VCD, FST, CSV and ngspice raw files,");
+            ui.label("DC/AC sweeps, analysis, and live debugging of Verilator simulations.");
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(
+                    "Licence: MPL-2.0. Third-party licences: THIRD_PARTY.md",
+                )
+                .color(p().dim),
+            );
+            each_frame(ui.ctx());
+        },
+    );
+}
+
+/// File ▸ Open…: a waveform file.
+pub fn pick_waveform(start: Option<&Path>) -> Option<PathBuf> {
+    let mut d = rfd::FileDialog::new()
+        .set_title("Open a waveform")
+        .add_filter("Waveforms", &["vcd", "fst", "csv", "raw"])
+        .add_filter("All files", &["*"]);
+    if let Some(dir) = start.and_then(Path::parent) {
+        d = d.set_directory(dir);
+    }
+    d.pick_file()
+}
+
+/// A file of any kind (compare with, log, session).
+pub fn pick_file(
+    title: &str,
+    filter: (&str, &[&str]),
+    start: Option<&Path>,
+) -> Option<PathBuf> {
+    let mut d = rfd::FileDialog::new()
+        .set_title(title)
+        .add_filter(filter.0, filter.1)
+        .add_filter("All files", &["*"]);
+    if let Some(dir) = start.and_then(Path::parent) {
+        d = d.set_directory(dir);
+    }
+    d.pick_file()
+}
+
+/// File ▸ Save screenshot…: where to write the PNG.
+pub fn save_png_as(start: Option<&Path>) -> Option<PathBuf> {
+    let mut d = rfd::FileDialog::new()
+        .set_title("Save a screenshot")
+        .add_filter("PNG image", &["png"])
+        .set_file_name("rsvsim-vision.png");
+    if let Some(dir) = start.and_then(Path::parent) {
+        d = d.set_directory(dir);
+    }
+    d.save_file()
+}
+
+/// Open `path` in a new rsvsim-vision window (DC/AC files from the time
+/// view, any file from the sweep view).
+pub fn open_in_new_window(path: &Path) -> Result<(), String> {
+    let me = std::env::current_exe()
+        .map_err(|e| format!("can't find rsvsim-vision: {e}"))?;
+    std::process::Command::new(me)
+        .arg(path)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("can't open a new window: {e}"))
+}

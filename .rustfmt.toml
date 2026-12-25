@@ -1,0 +1,3 @@
+# Marlin also sets wrap_comments, comment_width and imports_granularity, but
+# those need nightly rustfmt. rSVsim uses stable Rust, so only this is kept.
+max_width = 80

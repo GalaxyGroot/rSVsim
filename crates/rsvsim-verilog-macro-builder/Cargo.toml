@@ -1,0 +1,15 @@
+[package]
+name = "rsvsim-verilog-macro-builder"
+description = "Shared code for the rSVsim HDL proc macros (fork of marlin-verilog-macro-builder)"
+license = "MPL-2.0" # forked from Marlin 0.21.1 (MPL-2.0)
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+rsvsim-verilator.workspace = true
+proc-macro2.workspace = true
+syn.workspace = true
+quote.workspace = true
+sv-parser.workspace = true

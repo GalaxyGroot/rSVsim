@@ -1,0 +1,14 @@
+[package]
+name = "rsvsim-toolchain"
+description = "Find and drive Verilator and the C++ compiler on Windows, Linux and macOS"
+license = "MPL-2.0" # U3: the plan's recommendation, applied 2026-12-24 (nothing published yet)
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+toml_edit.workspace = true
+tempfile.workspace = true

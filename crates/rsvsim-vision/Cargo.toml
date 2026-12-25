@@ -1,0 +1,38 @@
+[package]
+name = "rsvsim-vision"
+description = "rsvsim's waveform viewer window (P8b): browse, zoom, cursors, measure"
+license = "MPL-2.0" # U3
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "rsvsim-vision"
+path = "src/main.rs"
+
+[dependencies]
+eframe.workspace = true
+rfd.workspace = true
+rsvsim-wave.workspace = true
+# `.rsvsimrc` ([vision] theme/icon), the same file rsvsim reads
+rsvsim-toolchain.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml = { workspace = true, features = ["display", "serde"] }
+resvg.workspace = true
+clap.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+muda.workspace = true
+# the Dock icon when Settings changes it (eframe sets it only at start; it
+# already builds these crates and features)
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSGraphics", "NSWindow"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSString"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+winresource.workspace = true

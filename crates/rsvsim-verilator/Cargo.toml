@@ -1,0 +1,22 @@
+[package]
+name = "rsvsim-verilator"
+description = "Verilator runtime for rSVsim: build, cache and load Verilated models (fork of marlin-verilator)"
+license = "MPL-2.0" # forked from Marlin 0.21.1 (MPL-2.0)
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+rsvsim-verilator-stable.workspace = true
+rsvsim-toolchain.workspace = true
+snafu.workspace = true
+camino.workspace = true
+libloading.workspace = true
+file-guard.workspace = true
+owo-colors.workspace = true
+dashmap.workspace = true
+boxcar.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

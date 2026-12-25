@@ -1,0 +1,129 @@
+# rSVsim CI (DoD item 7): every test on macOS, Linux and Windows (MinGW-w64,
+# decision U1), plus the Docker backend on a Linux host. Release builds are in
+# release.yml.
+name: ci
+
+on:
+  push:
+    branches: ["**"]
+    tags-ignore: ["v*"]          # tags run release.yml
+  pull_request:
+  workflow_dispatch:
+
+# a newer push to the same branch cancels the older run
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RSVSIM_REQUIRE_VERILATOR: "1"
+
+jobs:
+  # Cargo.toml promises rust-version 1.88: build everything with it.
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.88
+      - run: cargo check --workspace --all-targets --all-features --locked
+
+  macos:
+    runs-on: macos-latest
+    permissions:
+      contents: read
+      checks: write              # the JUnit report step
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - run: brew install verilator lz4
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --all-targets --all-features -- -D warnings
+      - run: cargo test --all-features
+        env:
+          RSVSIM_RC: ${{ runner.temp }}/ci.rsvsimrc
+      - name: SV tests of the example (JUnit)
+        working-directory: examples/counter
+        run: cargo run -q -p rsvsim-cli -- test-sv --junit ${{ runner.temp }}/junit.xml
+        env:
+          RSVSIM_RC: ${{ runner.temp }}/ci.rsvsimrc
+      - name: Show the JUnit report
+        if: always()
+        uses: mikepenz/action-junit-report@v5
+        with:
+          report_paths: ${{ runner.temp }}/junit.xml
+
+  # Ubuntu's own Verilator is too old (5.020; Marlin needs 5.025+), so the
+  # Linux job runs in Verilator's official image (Ubuntu 24.04, g++ 13).
+  linux:
+    runs-on: ubuntu-latest
+    container:
+      image: verilator/verilator:v5.054
+    steps:
+      - run: apt-get update && apt-get install -y --no-install-recommends curl libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: verilator_bin --version && g++ --version
+      - run: cargo test --all-features
+        env:
+          RSVSIM_RC: ${{ runner.temp }}/ci.rsvsimrc
+      - name: Example project
+        working-directory: examples/counter
+        run: |
+          cargo run -q -p rsvsim-cli -- run
+          cargo run -q -p rsvsim-cli -- test-sv
+          cargo run -q -p rsvsim-cli -- wave query q --at 112ns
+          cargo run -q -p rsvsim-cli -- plot clk q q:analog -o build/q.png
+        env:
+          RSVSIM_RC: ${{ runner.temp }}/ci.rsvsimrc
+
+  # `--backend docker` on a host with Docker and no native Verilator: the
+  # example must pass in the container (P4a's definition of done).
+  docker-backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build -p rsvsim-cli
+      - name: Example in the container
+        working-directory: examples/counter
+        run: |
+          ../../target/debug/rsvsim run --backend docker | tee run.txt
+          grep -q PASS run.txt
+          ../../target/debug/rsvsim test-sv --backend docker
+          ../../target/debug/rsvsim cov --backend docker
+        env:
+          RSVSIM_RC: ${{ runner.temp }}/ci.rsvsimrc
+
+  windows-mingw:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: msys2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-verilator
+      - name: Put MinGW-w64 and Verilator on PATH
+        shell: pwsh
+        run: Add-Content $env:GITHUB_PATH "${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin"
+      - uses: dtolnay/rust-toolchain@stable
+      - run: g++ --version; verilator_bin --version
+        shell: pwsh
+      - run: cargo test --all-features
+        shell: pwsh
+        env:
+          RSVSIM_RC: ${{ runner.temp }}\ci.rsvsimrc
+      - name: Example project
+        shell: pwsh
+        working-directory: examples/counter
+        run: |
+          cargo run -q -p rsvsim-cli -- run
+          cargo run -q -p rsvsim-cli -- clean
+        env:
+          RSVSIM_RC: ${{ runner.temp }}\ci.rsvsimrc

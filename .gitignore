@@ -1,0 +1,13 @@
+target/
+**/artifacts/
+build/
+*.vcd
+*.fst
+.DS_Store
+# per-project overrides may contain machine paths (docs/plan.md 2c)
+.rsvsimrc
+# release packaging (release.yml)
+/dist/
+/notes.md
+# local planning notes, not published
+/docs/plan.md

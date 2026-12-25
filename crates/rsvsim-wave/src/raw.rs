@@ -1,0 +1,398 @@
+//! ngspice raw files (`.raw`, ASCII or binary) as waveforms (P8e, transient
+//! part brought forward).
+//!
+//! A raw file holds one or more plots (analyses). Each has a header
+//! (`Title:`, `Plotname:`, `Flags: real|complex`, `No. Variables:`,
+//! `No. Points:`, `Variables:` with one `index name type` line per vector)
+//! and then either `Values:` (text: per point its index, then one value per
+//! vector; complex values as `re,im`) or `Binary:` (little-endian f64 per
+//! value, two for complex). The first vector is the scale (time for a
+//! transient analysis, frequency for AC, the swept source for DC).
+
+use crate::{Sig, Val, Zs};
+
+/// One analysis from a raw file.
+#[derive(Clone, Debug)]
+pub struct RawPlot {
+    pub title: String,
+    pub name: String,
+    pub complex: bool,
+    /// (name, type) per vector; the first is the scale.
+    pub vars: Vec<(String, String)>,
+    /// `points[i][k]`: vector `k` at point `i`; complex values keep only
+    /// the real part here, `imag` holds the imaginary parts.
+    pub points: Vec<Vec<f64>>,
+    pub imag: Vec<Vec<f64>>,
+}
+
+impl RawPlot {
+    /// True for a transient analysis (the scale is time).
+    pub fn is_transient(&self) -> bool {
+        self.vars.first().is_some_and(|(n, t)| {
+            t.eq_ignore_ascii_case("time") || n.eq_ignore_ascii_case("time")
+        }) && !self.complex
+    }
+
+    /// The vectors (not the scale) as analog signals over time.
+    pub fn signals(&self) -> Vec<Sig> {
+        let times: Vec<Zs> = self
+            .points
+            .iter()
+            .map(|p| {
+                let t = p.first().copied().unwrap_or(0.0).max(0.0);
+                (t * 1e21).round() as Zs
+            })
+            .collect();
+        self.vars
+            .iter()
+            .enumerate()
+            .skip(1)
+            .map(|(k, (name, _))| Sig {
+                name: display_name(name),
+                changes: self
+                    .points
+                    .iter()
+                    .zip(&times)
+                    .map(|(p, t)| {
+                        (*t, Val::Real(p.get(k).copied().unwrap_or(f64::NAN)))
+                    })
+                    .collect(),
+                linear: true,
+            })
+            .collect()
+    }
+}
+
+/// ngspice stores branch currents as `v1#branch`; show them as `i(v1)`, as
+/// ngspice's own shell does.
+pub fn display_name(name: &str) -> String {
+    match name.strip_suffix("#branch") {
+        Some(dev) => format!("i({dev})"),
+        None => name.to_string(),
+    }
+}
+
+/// Read every plot in a raw file.
+pub fn parse(bytes: &[u8]) -> Result<Vec<RawPlot>, String> {
+    if bytes.starts_with(&[0xff, 0xfe]) || bytes.get(1) == Some(&0) {
+        return Err(
+            "this looks like a UTF-16 raw file (LTspice); rsvsim reads ngspice raw files"
+                .into(),
+        );
+    }
+    let mut plots = Vec::new();
+    let mut pos = 0;
+    while pos < bytes.len() {
+        // skip blank space between plots
+        while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        if pos >= bytes.len() {
+            break;
+        }
+        let (plot, next) = parse_plot(bytes, pos)?;
+        plots.push(plot);
+        pos = next;
+    }
+    if plots.is_empty() {
+        return Err("no plots in the raw file".into());
+    }
+    Ok(plots)
+}
+
+fn line_at(bytes: &[u8], pos: usize) -> (String, usize) {
+    let end = bytes[pos..]
+        .iter()
+        .position(|b| *b == b'\n')
+        .map_or(bytes.len(), |i| pos + i);
+    (
+        String::from_utf8_lossy(&bytes[pos..end])
+            .trim_end_matches('\r')
+            .to_string(),
+        (end + 1).min(bytes.len()),
+    )
+}
+
+fn parse_plot(
+    bytes: &[u8],
+    mut pos: usize,
+) -> Result<(RawPlot, usize), String> {
+    let mut plot = RawPlot {
+        title: String::new(),
+        name: String::new(),
+        complex: false,
+        vars: Vec::new(),
+        points: Vec::new(),
+        imag: Vec::new(),
+    };
+    let (mut nvars, mut npoints) = (None::<usize>, None::<usize>);
+    loop {
+        if pos >= bytes.len() {
+            return Err(
+                "the raw file ends before its data (`Values:` or `Binary:`)"
+                    .into(),
+            );
+        }
+        let (line, next) = line_at(bytes, pos);
+        pos = next;
+        let (key, value) = line.split_once(':').unwrap_or((line.as_str(), ""));
+        let (key, value) = (key.trim().to_lowercase(), value.trim());
+        match key.as_str() {
+            "title" => plot.title = value.to_string(),
+            "plotname" => plot.name = value.to_string(),
+            "flags" => plot.complex = value.to_lowercase().contains("complex"),
+            "no. variables" => {
+                nvars = Some(
+                    value
+                        .parse()
+                        .map_err(|_| format!("bad `No. Variables: {value}`"))?,
+                )
+            }
+            "no. points" => {
+                npoints = Some(
+                    value
+                        .parse()
+                        .map_err(|_| format!("bad `No. Points: {value}`"))?,
+                )
+            }
+            "variables" => {
+                let n = nvars
+                    .ok_or("`Variables:` comes before `No. Variables:`")?;
+                for _ in 0..n {
+                    let (l, next) = line_at(bytes, pos);
+                    pos = next;
+                    let f: Vec<&str> = l.split_whitespace().collect();
+                    if f.len() < 2 {
+                        return Err(format!("bad variable line `{l}`"));
+                    }
+                    plot.vars.push((
+                        f[1].to_string(),
+                        f.get(2).unwrap_or(&"").to_string(),
+                    ));
+                }
+            }
+            "values" | "binary" => {
+                let n = nvars.ok_or("no `No. Variables:` in the raw file")?;
+                let p = npoints.ok_or("no `No. Points:` in the raw file")?;
+                if plot.vars.len() != n {
+                    return Err("no `Variables:` list in the raw file".into());
+                }
+                pos = if key == "values" {
+                    read_ascii(bytes, pos, &mut plot, p)?
+                } else {
+                    read_binary(bytes, pos, &mut plot, p)?
+                };
+                return Ok((plot, pos));
+            }
+            _ => {} // Date:, Command:, Option:, ... are not needed
+        }
+    }
+}
+
+fn read_ascii(
+    bytes: &[u8],
+    mut pos: usize,
+    plot: &mut RawPlot,
+    npoints: usize,
+) -> Result<usize, String> {
+    let n = plot.vars.len();
+    let mut token = || -> Option<String> {
+        while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        let start = pos;
+        while pos < bytes.len() && !bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        (pos > start)
+            .then(|| String::from_utf8_lossy(&bytes[start..pos]).into_owned())
+    };
+    for i in 0..npoints {
+        let idx = token().ok_or_else(|| {
+            format!("the data ends at point {i} of {npoints}")
+        })?;
+        if idx.parse::<usize>().is_err() {
+            return Err(format!(
+                "expected the index of point {i}, found `{idx}`"
+            ));
+        }
+        let (mut re, mut im) = (Vec::with_capacity(n), Vec::new());
+        for k in 0..n {
+            let t = token().ok_or_else(|| {
+                format!("the data ends at point {i}, vector {k}")
+            })?;
+            let (r, m) = match t.split_once(',') {
+                Some((a, b)) => (a, Some(b)),
+                None => (t.as_str(), None),
+            };
+            re.push(
+                r.parse()
+                    .map_err(|_| format!("point {i}: `{t}` is not a number"))?,
+            );
+            if plot.complex {
+                im.push(m.and_then(|m| m.parse().ok()).unwrap_or(0.0));
+            }
+        }
+        plot.points.push(re);
+        if plot.complex {
+            plot.imag.push(im);
+        }
+    }
+    Ok(pos)
+}
+
+fn read_binary(
+    bytes: &[u8],
+    pos: usize,
+    plot: &mut RawPlot,
+    npoints: usize,
+) -> Result<usize, String> {
+    let n = plot.vars.len();
+    let per = if plot.complex { 16 } else { 8 };
+    let need = npoints * n * per;
+    if bytes.len() < pos + need {
+        return Err(format!(
+            "the binary data is cut short ({} of {need} bytes)",
+            bytes.len() - pos
+        ));
+    }
+    let f = |at: usize| {
+        f64::from_le_bytes(bytes[at..at + 8].try_into().unwrap_or([0; 8]))
+    };
+    let mut at = pos;
+    for _ in 0..npoints {
+        let (mut re, mut im) = (Vec::with_capacity(n), Vec::new());
+        for _ in 0..n {
+            re.push(f(at));
+            if plot.complex {
+                im.push(f(at + 8));
+            }
+            at += per;
+        }
+        plot.points.push(re);
+        if plot.complex {
+            plot.imag.push(im);
+        }
+    }
+    Ok(at)
+}
+
+/// The signals of the first transient analysis in a raw file.
+pub fn read_transient(path: &std::path::Path) -> Result<Vec<Sig>, String> {
+    let bytes = std::fs::read(path)
+        .map_err(|e| format!("can't read {}: {e}", path.display()))?;
+    let plots =
+        parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    match plots.iter().find(|p| p.is_transient()) {
+        Some(p) => Ok(p.signals()),
+        None => Err(format!(
+            "{}: no transient analysis (found: {}); plot DC/AC with `rsvsim plot --analysis dc|ac`",
+            path.display(),
+            plots
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub const ASCII: &str = "Title: * rc test
+Date: Thu Dec 24 10:00:00  2026
+Plotname: Transient Analysis
+Flags: real
+No. Variables: 3
+No. Points: 3
+Variables:
+\t0\ttime\ttime
+\t1\tv(out)\tvoltage
+\t2\ti(v1)\tcurrent
+Values:
+ 0\t0.000000000000000e+00
+\t0.000000000000000e+00
+\t-1.000000000000000e-03
+
+ 1\t1.000000000000000e-09
+\t6.321205588285577e-01
+\t-3.678794411714423e-04
+
+ 2\t2.000000000000000e-09
+\t8.646647167633873e-01
+\t-1.353352832366127e-04
+
+";
+
+    /// A binary raw file with the same data, plus an AC plot before it.
+    pub fn binary() -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend_from_slice(
+            b"Title: * rc test\nDate: x\nPlotname: AC Analysis\nFlags: complex\nNo. Variables: 2\nNo. Points: 1\nVariables:\n\t0\tfrequency\tfrequency\n\t1\tv(out)\tvoltage\nBinary:\n",
+        );
+        for x in [1e3, 0.0, 0.5, -0.5] {
+            b.extend_from_slice(&f64::to_le_bytes(x));
+        }
+        b.extend_from_slice(
+            b"Title: * rc test\nDate: x\nPlotname: Transient Analysis\nFlags: real\nNo. Variables: 3\nNo. Points: 3\nVariables:\n\t0\ttime\ttime\n\t1\tv(out)\tvoltage\n\t2\ti(v1)\tcurrent\nBinary:\n",
+        );
+        for row in [
+            [0.0, 0.0, -1e-3],
+            [1e-9, 0.6321205588285577, -3.678794411714423e-4],
+            [2e-9, 0.8646647167633873, -1.353352832366127e-4],
+        ] {
+            for x in row {
+                b.extend_from_slice(&f64::to_le_bytes(x));
+            }
+        }
+        b
+    }
+
+    #[test]
+    fn ascii_raw() {
+        let p = parse(ASCII.as_bytes()).unwrap();
+        assert_eq!(p.len(), 1);
+        assert!(p[0].is_transient());
+        let s = p[0].signals();
+        assert_eq!(s.len(), 2);
+        assert_eq!(s[0].name, "v(out)");
+        assert!(s[0].linear);
+        assert_eq!(s[0].changes[1].0, 1_000_000_000_000); // 1 ns in zs
+        assert_eq!(s[1].changes[0].1, Val::Real(-1e-3));
+        assert_eq!(display_name("v1#branch"), "i(v1)");
+        assert_eq!(display_name("v(out)"), "v(out)");
+    }
+
+    #[test]
+    fn binary_raw_with_two_plots() {
+        let p = parse(&binary()).unwrap();
+        assert_eq!(p.len(), 2);
+        assert!(p[0].complex && !p[0].is_transient());
+        assert_eq!(p[0].imag[0][1], -0.5);
+        assert!(p[1].is_transient());
+        let a = parse(ASCII.as_bytes()).unwrap()[0].signals();
+        let b = p[1].signals();
+        assert_eq!(a[0].changes, b[0].changes, "ASCII and binary agree");
+    }
+
+    #[test]
+    fn errors() {
+        assert!(
+            parse(b"Title: x\nNo. Variables: 2\n")
+                .unwrap_err()
+                .contains("ends")
+        );
+        let mut cut = binary();
+        cut.truncate(cut.len() - 4);
+        assert!(parse(&cut).unwrap_err().contains("cut short"));
+        assert!(
+            parse(&[0xff, 0xfe, b'T', 0])
+                .unwrap_err()
+                .contains("LTspice")
+        );
+        let bad = ASCII.replace("6.321205588285577e-01", "oops");
+        assert!(parse(bad.as_bytes()).unwrap_err().contains("oops"));
+    }
+}

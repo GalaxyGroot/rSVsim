@@ -1,0 +1,12 @@
+[package]
+name = "rsvsim-verilator-stable"
+description = "Small stable interface of the rSVsim Verilator runtime (fork of marlin-verilator-stable)"
+license = "MPL-2.0" # forked from Marlin 0.21.1 (MPL-2.0)
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+libloading.workspace = true
+snafu.workspace = true

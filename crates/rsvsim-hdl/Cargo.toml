@@ -1,0 +1,12 @@
+[package]
+name = "rsvsim-hdl"
+description = "Read module ports and parameters from Verilog/SystemVerilog sources"
+license = "MPL-2.0" # U3: the plan's recommendation, applied 2026-12-24 (nothing published yet)
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+sv-parser.workspace = true
+serde.workspace = true

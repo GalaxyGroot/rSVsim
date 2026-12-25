@@ -1,0 +1,22 @@
+[package]
+name = "rsvsim"
+description = "Test Verilog/SystemVerilog modules from Rust on Windows, Linux and macOS (fork of marlin)"
+license = "MPL-2.0" # forked from Marlin 0.21.1 (MPL-2.0)
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+default = ["verilog"]
+verilog = ["dep:rsvsim-verilog"]
+# rSVsim: shrinking random tests (F3)
+random = ["dep:rsvsim-random"]
+# rSVsim: step-through debugger for dynamic models (P7)
+debug = ["dep:rsvsim-debug"]
+
+[dependencies]
+rsvsim-verilator.workspace = true
+rsvsim-verilog = { workspace = true, optional = true }
+rsvsim-random = { workspace = true, optional = true }
+rsvsim-debug = { workspace = true, optional = true }

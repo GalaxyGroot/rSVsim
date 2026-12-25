@@ -1,0 +1,80 @@
+[workspace]
+resolver = "3"
+members = [
+  "crates/rsvsim-verilator-stable",
+  "crates/rsvsim-verilator",
+  "crates/rsvsim-verilog-macro-builder",
+  "crates/rsvsim-verilog-macro",
+  "crates/rsvsim-verilog",
+  "crates/rsvsim",
+  "crates/rsvsim-hdl",
+  "crates/rsvsim-toolchain",
+  "crates/rsvsim-project",
+  "crates/rsvsim-random",
+  "crates/rsvsim-cond",
+  "crates/rsvsim-debug",
+  "crates/rsvsim-wave",
+  "crates/rsvsim-vision",
+  "crates/rsvsim-cli",
+]
+
+[workspace.package]
+version = "0.1.1"
+edition = "2024"
+rust-version = "1.88"
+publish = false                                      # until U5
+
+[workspace.dependencies]
+# Same versions as Marlin 0.21.1 (see ../marlin-main/Cargo.toml and deny.toml)
+snafu = { version = "0.8.5", default-features = false, features = ["std"] }
+camino = { version = "1.1.9", default-features = false }
+libloading = { version = "0.8.6", default-features = false }
+owo-colors = { version = "4.1.0", default-features = false }
+file-guard = { version = "0.2.0", default-features = false }
+dashmap = { version = "6.1.0", default-features = false }
+boxcar = { version = "0.2.10", default-features = false }
+proc-macro2 = { version = "1.0.93", default-features = false }
+syn = { version = "2.0.96", features = ["full"] }
+quote = { version = "1.0.38", default-features = false }
+sv-parser = { version = "0.13.5", default-features = false }
+
+# New for rSVsim
+clap = { version = "4.5", features = ["derive", "wrap_help"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml_edit = "0.25"
+toml = { version = "0.9", default-features = false, features = ["parse", "serde", "std"] }
+tempfile = "3"
+proptest = { version = "1.12", default-features = false, features = ["std"] }
+# Surfer's VCD/FST reader (BSD-3-Clause). 0.19.1+ needs Rust 1.90, above our 1.88 MSRV.
+wellen = { version = "=0.19.0", default-features = false }
+# PNG output of `rsvsim plot` (P8a); 0.51 needs Rust 1.89.
+# rsvsim-vision's window (P8b); 0.34+ needs Rust 1.92+.
+eframe = "=0.33.3"
+# native Open/Save dialogs in rsvsim-vision (RustFig uses the same)
+rfd = "0.15"
+# Windows: the icon and version info in the .exe (build.rs of rsvsim-cli and
+# rsvsim-vision); rc.exe (MSVC) or windres (MinGW) does the work
+winresource = { version = "0.1.34", default-features = false }
+# the macOS menu bar of rsvsim-vision (macOS only, like Rxcircuit); 0.20+ needs Rust 1.90
+muda = { version = "0.19", default-features = false }
+resvg = { version = "=0.50.0", default-features = false, features = ["text", "system-fonts"] }
+
+rsvsim-cond = { path = "crates/rsvsim-cond" }
+rsvsim-debug = { path = "crates/rsvsim-debug" }
+rsvsim-hdl = { path = "crates/rsvsim-hdl" }
+rsvsim-wave = { path = "crates/rsvsim-wave" }
+rsvsim-project = { path = "crates/rsvsim-project" }
+rsvsim-random = { path = "crates/rsvsim-random" }
+rsvsim-toolchain = { path = "crates/rsvsim-toolchain" }
+
+rsvsim-verilator-stable = { path = "crates/rsvsim-verilator-stable" }
+rsvsim-verilator = { path = "crates/rsvsim-verilator" }
+rsvsim-verilog = { path = "crates/rsvsim-verilog" }
+rsvsim-verilog-macro = { path = "crates/rsvsim-verilog-macro" }
+rsvsim-verilog-macro-builder = { path = "crates/rsvsim-verilog-macro-builder" }
+
+# Release binaries (P6): no symbols, thin LTO, for a smaller download.
+[profile.release]
+strip = true
+lto = "thin"

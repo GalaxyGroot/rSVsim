@@ -1,0 +1,17 @@
+[package]
+name = "rsvsim-random"
+description = "Shrinking random tests for #[verilog] models (F3)"
+license = "MPL-2.0" # U3: the plan's recommendation, applied 2026-12-24 (nothing published yet)
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+proptest.workspace = true
+rsvsim-verilator.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+rsvsim-verilog.workspace = true
+tempfile.workspace = true

@@ -1,0 +1,8 @@
+[package]
+name = "rsvsim-cond"
+description = "Signal conditions (`a==3 && b`) and numbers (`8'h2a`) for rsvsim's wave query and debuggers"
+license = "MPL-2.0" # U3: the plan's recommendation, applied 2026-12-24 (nothing published yet)
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true

@@ -1,0 +1,133 @@
+# rSVsim release builds (P6). Pushing a tag `vX.Y.Z` builds `rsvsim` and the
+# `rsvsim-vision` window for each platform, packs them with README, LICENSE and THIRD_PARTY.md, and attaches the
+# archives (and their SHA-256 sums) to a GitHub release for that tag.
+# Icons (indigo, assets/icons/): on macOS the window is `rsvsim-vision.app`
+# (scripts/macos_app.sh); on Windows build.rs puts them in both `.exe`s.
+# "Run workflow" by hand builds the same archives as artifacts, without a
+# release. Nothing is published to crates.io (decision U5).
+#
+# The binary needs no runtime files: users install Verilator and a C++
+# compiler themselves (decision U2: no bundling), or use --backend docker.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Ubuntu 22.04: glibc 2.35, so the binary runs on older distributions too
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, archive: tar.gz }
+          - { os: macos-latest, target: aarch64-apple-darwin, archive: tar.gz }
+          - { os: macos-latest, target: x86_64-apple-darwin, archive: tar.gz }
+          # The rsvsim program itself is an MSVC build with a static C runtime
+          # (no DLLs needed); simulations still compile with MinGW-w64 (U1).
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, archive: zip }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Version matches the tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          want="${GITHUB_REF_NAME#v}"
+          have=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$want" != "$have" ]; then
+            echo "tag $GITHUB_REF_NAME but Cargo.toml has version $have"; exit 1
+          fi
+      - name: Window libraries (rsvsim-vision)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev
+      - name: Build
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo build --release --locked -p rsvsim-cli -p rsvsim-vision --target ${{ matrix.target }} 2>&1 | tee build.log
+          # Windows: build.rs only warns when it can't embed the icon; a release must have it
+          if grep -q "no icon in the .exe" build.log; then
+            echo "::error::the icon was not embedded in the .exe (see build.rs)"; exit 1
+          fi
+        env:
+          RUSTFLAGS: ${{ contains(matrix.target, 'windows') && '-C target-feature=+crt-static' || '' }}
+      - name: Smoke test
+        if: matrix.target != 'x86_64-apple-darwin'
+        shell: bash
+        run: |
+          bin=target/${{ matrix.target }}/release/rsvsim
+          "$bin" --version
+          target/${{ matrix.target }}/release/rsvsim-vision --version
+          "$bin" --help > /dev/null
+          RSVSIM_RC="$RUNNER_TEMP/smoke.rsvsimrc" "$bin" doctor || true
+      - name: Package
+        id: pack
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          name="rsvsim-$version-${{ matrix.target }}"
+          mkdir -p "dist/$name"
+          bash scripts/third_party.sh
+          ext=; [[ "${{ matrix.target }}" == *windows* ]] && ext=.exe
+          rel="target/${{ matrix.target }}/release"
+          if [[ "${{ matrix.target }}" == *apple* ]]; then
+            # the window as an app bundle with its icon; rsvsim finds it next to itself
+            cp "$rel/rsvsim" "dist/$name/"
+            bash scripts/macos_app.sh "$rel/rsvsim-vision" "dist/$name"
+            "dist/$name/rsvsim-vision.app/Contents/MacOS/rsvsim-vision" --version || [ "${{ matrix.target }}" = x86_64-apple-darwin ]
+          else
+            cp "$rel/rsvsim$ext" "$rel/rsvsim-vision$ext" "dist/$name/"
+          fi
+          cp README.md LICENSE THIRD_PARTY.md CHANGELOG.md "dist/$name/"
+          cd dist
+          if [ "${{ matrix.archive }}" = zip ]; then
+            7z a -tzip "$name.zip" "$name" > /dev/null
+            file="$name.zip"
+          else
+            tar czf "$name.tar.gz" "$name"
+            file="$name.tar.gz"
+          fi
+          if command -v sha256sum > /dev/null; then sha256sum "$file" > "$file.sha256"
+          else shasum -a 256 "$file" > "$file.sha256"; fi
+          echo "file=$file" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: |
+            dist/${{ steps.pack.outputs.file }}
+            dist/${{ steps.pack.outputs.file }}.sha256
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Release notes from CHANGELOG.md
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v v="$version" '
+            /^## / { on = ($2 == v) ; next }
+            on { print }
+          ' CHANGELOG.md > notes.md
+          test -s notes.md || echo "rSVsim $GITHUB_REF_NAME" > notes.md
+      - uses: softprops/action-gh-release@v2
+        with:
+          body_path: notes.md
+          files: dist/*

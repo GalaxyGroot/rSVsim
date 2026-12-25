@@ -1,0 +1,21 @@
+[package]
+name = "rsvsim-wave"
+description = "Trace reading (VCD/FST/CSV), conditions and plotting for rsvsim and rsvsim-vision"
+license = "MPL-2.0" # U3
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+default = ["png"]
+# PNG output for `rsvsim plot` (resvg; SVG and HTML need nothing extra)
+png = ["dep:resvg"]
+
+[dependencies]
+rsvsim-cond.workspace = true
+wellen.workspace = true
+resvg = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true

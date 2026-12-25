@@ -1,0 +1,62 @@
+# Changelog
+
+## 0.1.1
+
+First release.
+
+- `rsvsim help`: the commands grouped by task, environment variables and exit status; every
+  command's page has examples.
+- `rsvsim setup`, `doctor`, `config`: find, check and save the C++ compiler and Verilator
+  (`~/.rsvsimrc`); MinGW-w64 on Windows.
+- `rsvsim init`, `lint`, `build`, `run`, `clean`: build and run SV testbenches without make or
+  Perl; readable Verilator errors with hints; `--watch`; `--trace vcd|fst`; `--json`.
+- `--backend docker`: the same commands in Verilator's official image.
+- `rsvsim test-sv`: parallel testbench runs with timeouts, seeds, fail patterns, JUnit XML and
+  `--rerun-failed`.
+- `rsvsim cov`: coverage summary and annotated sources.
+- `rsvsim wave`, `wave query`, `wave diff`: open, query and compare VCD/FST traces.
+- `rsvsim plot`: digital, bus and analog lanes from VCD/FST/CSV and ngspice raw files
+  (ASCII or binary, transient) as SVG, PNG or HTML.
+- DC and AC analyses from ngspice raw files in `rsvsim plot`: Bode plots (dB/phase on a log
+  axis), DC sweep families, `vdb()`/`vp()`-style names, `--analysis`; checked against
+  ngspice's `.meas` results.
+- `rsvsim spice`: run ngspice (from `tools.ngspice` in `.rsvsimrc`, else PATH) and plot or
+  view the result; `rsvsim doctor` reports ngspice.
+- `rsvsim vision` / `rsvsim-vision`: waveform window (egui) for VCD/FST/CSV/ngspice raw
+  files: signal tree, zoom and pan, two cursors with Δt, edge jumps, hex/dec/bin/analog
+  lanes, groups, sessions, `--screenshot`. Analysis panel: derived signals (`--expr`),
+  search, glitches, compare with a second run (`--compare`), log markers (`--log`). DC and
+  AC raw files open in a sweep view (Bode panels, DC families, cursors with readouts).
+- `rsvsim plot --expr NAME=EXPR`: derived signals.
+- `rsvsim debug`: step-through debugger (time slots, breakpoints, watches, peek/poke through
+  VPI, `$stop` to the prompt, step back by replay). `--gui`: the same in the
+  rsvsim-vision window, with live waves, buttons, breakpoints, a console and a source
+  view with values. `!COMMAND` runs a shell command from the debugger prompt or console.
+- rsvsim-vision: menu bar (File, View, Debug, Help) with native Open/Save dialogs (`rfd`), a
+  keyboard-and-mouse Help window, panels that keep their size; Help/About as separate OS
+  windows, and Pop out / Dock for the debug and Analysis panels (egui immediate viewports,
+  after Rxcircuit's `window.rs`); on macOS the menus are in the system menu bar (`muda` 0.19,
+  macOS only; Linux and Windows keep the in-window menu bar).
+- rsvsim-vision themes and Settings: Light (default), Dark, Classic (black, as in GTKWave) and
+  System; icon colour indigo (default), teal or light (window and Dock icon change at once). Saved
+  in `.rsvsimrc` as `vision.theme` / `vision.icon`; `--theme` for one run. Settings… (⌘,) on
+  macOS, File ▸ Preferences… (Ctrl+,) elsewhere. Logos in `assets/logo/`.
+- Vector export: `rsvsim plot -o x.pdf|x.ps|x.eps` and rsvsim-vision File ▸ Export waves… /
+  Export plot… (DC/AC) write PDF, SVG, PostScript/EPS or PNG; text stays text
+  (`rsvsim-wave/src/vector.rs`, no new dependency). The Export window chooses format, range
+  (view, everything, cursors A–B), whether cursors A and B are drawn (lines, labels and
+  B−A in the header), width and title, with a preview.
+- rsvsim-vision: drag across the waves (or the DC/AC plot) to zoom to that range, as in
+  GTKWave; View ▸ Zoom back (`B`) returns to the previous view. Middle-drag or Alt+drag pans.
+- Packaging with the indigo icon: macOS releases ship `rsvsim-vision.app` (icns with Apple's
+  icon margin, ad-hoc signed; `scripts/macos_app.sh`), Windows `.exe`s carry `rsvsim.ico` /
+  `rsvsim-vision.ico` (`build.rs`, `winresource`). Icons are generated from the logos
+  (`cargo run -p rsvsim-vision --example icons`). Started without a file (Finder, Dock,
+  Explorer), rsvsim-vision asks for one; `rsvsim vision` also finds the window inside
+  `rsvsim-vision.app` next to it or in Applications.
+- rsvsim-vision: right-click on the waves (or the DC/AC plot) opens a menu (cursor A/B here,
+  zoom in/out here, fit, zoom back, the lane's own menu, log x, export). Cursor B moved from
+  right-click to Shift+click.
+- `rsvsim test` and the `rsvsim` library (forked from Marlin 0.21.1): HDL modules as Rust
+  structs, on Windows too; `rsvsim::random` shrinking random tests; `rsvsim::debug` model
+  debugger.
