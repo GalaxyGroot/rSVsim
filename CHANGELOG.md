@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.5
+
+- `rsvsim-vision`: "Fit vertical" (Shift+F, toolbar, View and right-click menus) puts panels
+  back to equal heights; "Fit" is now called "Fit horizontal" (F).
+- The About window shows the logo.
+
 ## 0.1.4
 
 - `rsvsim run --example` writes a small counter project to `./counter` and runs it, to try a new

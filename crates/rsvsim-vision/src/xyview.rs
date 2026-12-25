@@ -461,6 +461,12 @@ impl XyApp {
             self.u_hi = self.u_lo + 1.0;
         }
     }
+    /// Every panel back to the same height.
+    fn fit_vertical(&mut self) {
+        for p in &mut self.panels {
+            p.size = 1.0;
+        }
+    }
     fn full(&self) -> (f64, f64) {
         let (lo, hi) = self.plot.x_range();
         (self.u(lo), self.u(hi).max(self.u(lo) + 1e-12))
@@ -512,10 +518,17 @@ impl XyApp {
             ui.close();
         }
         if ui
-            .add(egui::Button::new("Fit").shortcut_text("F"))
+            .add(egui::Button::new("Fit horizontal").shortcut_text("F"))
             .clicked()
         {
             self.fit();
+            ui.close();
+        }
+        if ui
+            .add(egui::Button::new("Fit vertical").shortcut_text("Shift+F"))
+            .clicked()
+        {
+            self.fit_vertical();
             ui.close();
         }
         if ui
@@ -891,7 +904,11 @@ impl XyApp {
                 self.zoom(2.0, mid);
             }
             if i.key_pressed(Key::F) {
-                self.fit();
+                if i.modifiers.shift {
+                    self.fit_vertical();
+                } else {
+                    self.fit();
+                }
             }
             if i.key_pressed(Key::B) {
                 self.zoom_back();
@@ -1665,6 +1682,7 @@ impl XyApp {
             Cmd::ZoomIn => self.zoom(0.5, mid),
             Cmd::ZoomOut => self.zoom(2.0, mid),
             Cmd::Fit => self.fit(),
+            Cmd::FitVertical => self.fit_vertical(),
             Cmd::ZoomBack => self.zoom_back(),
             Cmd::Merge => self.merge_all(true),
             Cmd::Split => self.merge_all(false),
@@ -1814,10 +1832,17 @@ impl XyApp {
                 self.zoom(2.0, mid);
             }
             if ui
-                .add(egui::Button::new("Fit").shortcut_text("F"))
+                .add(egui::Button::new("Fit horizontal").shortcut_text("F"))
                 .clicked()
             {
                 self.fit();
+                ui.close();
+            }
+            if ui
+                .add(egui::Button::new("Fit vertical").shortcut_text("Shift+F"))
+                .clicked()
+            {
+                self.fit_vertical();
                 ui.close();
             }
             if ui
@@ -1961,8 +1986,21 @@ impl eframe::App for XyApp {
                 if ui.button("➖").on_hover_text("Zoom out (-)").clicked() {
                     self.zoom(2.0, mid);
                 }
-                if ui.button("Fit").on_hover_text("Whole sweep (F)").clicked() {
+                if ui
+                    .button("Fit ↔")
+                    .on_hover_text("Fit horizontal: whole sweep (F)")
+                    .clicked()
+                {
                     self.fit();
+                }
+                if ui
+                    .button("Fit ↕")
+                    .on_hover_text(
+                        "Fit vertical: every panel back to its normal height (Shift+F)",
+                    )
+                    .clicked()
+                {
+                    self.fit_vertical();
                 }
                 ui.separator();
                 if ui

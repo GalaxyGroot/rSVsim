@@ -31,6 +31,7 @@ pub enum Cmd {
     ZoomIn,
     ZoomOut,
     Fit,
+    FitVertical,
     ZoomCursors,
     ZoomBack,
     LogX,
@@ -145,7 +146,8 @@ pub fn plan(kind: Kind) -> Vec<Menu> {
     let mut view = vec![
         item(Cmd::ZoomIn, "Zoom in", Some(Key::Char('+'))),
         item(Cmd::ZoomOut, "Zoom out", Some(Key::Char('-'))),
-        item(Cmd::Fit, "Fit", Some(Key::Char('f'))),
+        item(Cmd::Fit, "Fit horizontal", Some(Key::Char('f'))),
+        item(Cmd::FitVertical, "Fit vertical", None),
         item(Cmd::ZoomBack, "Zoom back", Some(Key::Char('b'))),
     ];
     if kind == Kind::Sweep {

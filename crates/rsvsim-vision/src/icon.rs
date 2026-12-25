@@ -126,6 +126,26 @@ pub fn window_icon() -> Option<Arc<egui::IconData>> {
     data(current())
 }
 
+/// The icon as a picture to show in a window (About), in the chosen colour.
+pub fn texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let color = current();
+    let id = egui::Id::new(("rsvsim-logo", color.name()));
+    if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return Some(t);
+    }
+    let icon = data(color)?;
+    let size = [icon.width as usize, icon.height as usize];
+    let image = egui::ColorImage::from_rgba_unmultiplied(size, &icon.rgba);
+    let t = ctx.load_texture(
+        "rsvsim-logo",
+        image,
+        egui::TextureOptions::LINEAR
+            .with_mipmap_mode(Some(egui::TextureFilter::Linear)),
+    );
+    ctx.data_mut(|d| d.insert_temp(id, t.clone()));
+    Some(t)
+}
+
 /// Change the icon while the program runs: the main window's icon (taskbar
 /// on Windows and Linux) and the macOS Dock.
 pub fn set(ctx: &egui::Context, color: IconColor) {

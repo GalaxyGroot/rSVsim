@@ -45,7 +45,8 @@ pub const KEYS: Section = Section {
     title: "Keys",
     rows: &[
         ("+  /  −", "Zoom in / out"),
-        ("F", "Fit the whole trace"),
+        ("F", "Fit horizontal: the whole trace"),
+        ("Shift + F", "Fit vertical: panels back to equal heights"),
         ("Z", "Zoom to cursors A..B"),
         ("B", "Zoom back to the previous view"),
         ("←  /  →", "Pan"),
@@ -89,7 +90,7 @@ pub const LANES: Section = Section {
         ),
         (
             "Drag a row's lower edge",
-            "Change its height (double-click: equal heights again)",
+            "Change its height (double-click or Shift + F: equal heights again)",
         ),
         (
             "+ Window",
@@ -215,7 +216,8 @@ pub const XY_KEYS: Section = Section {
     title: "Keys",
     rows: &[
         ("+  /  −", "Zoom in / out"),
-        ("F", "Fit the whole sweep"),
+        ("F", "Fit horizontal: the whole sweep"),
+        ("Shift + F", "Fit vertical: panels back to equal heights"),
         ("B", "Zoom back to the previous view"),
         ("←  /  →", "Pan"),
         ("Ctrl/⌘ O", "Open a file"),
@@ -242,7 +244,7 @@ pub const XY_PANELS: Section = Section {
         ),
         (
             "Drag a panel's lower edge",
-            "Change its height (double-click: equal heights again)",
+            "Change its height (double-click or Shift + F: equal heights again)",
         ),
         ("Beside each panel", "Every curve's value at cursor A"),
         (
@@ -308,15 +310,30 @@ pub fn about_window(
         ctx,
         "rsvsim-about",
         "About rsvsim vision",
-        [480.0, 220.0],
+        [480.0, 240.0],
         open,
         crate::window::DIALOG,
         |ui| {
-            ui.label(RichText::new("rsvsim vision").size(18.0).strong());
-            ui.label(
-                RichText::new(format!("version {}", env!("CARGO_PKG_VERSION")))
-                    .color(p().dim),
-            );
+            ui.horizontal(|ui| {
+                if let Some(logo) = crate::icon::texture(ui.ctx()) {
+                    ui.add(
+                        egui::Image::new(&logo)
+                            .fit_to_exact_size(egui::vec2(64.0, 64.0)),
+                    );
+                    ui.add_space(6.0);
+                }
+                ui.vertical(|ui| {
+                    ui.add_space(10.0);
+                    ui.label(
+                        RichText::new("rsvsim vision").size(18.0).strong(),
+                    );
+                    let version = env!("CARGO_PKG_VERSION");
+                    ui.label(
+                        RichText::new(format!("version {version}"))
+                            .color(p().dim),
+                    );
+                });
+            });
             ui.add_space(6.0);
             ui.label("The waveform window of rSVsim: VCD, FST, CSV and ngspice raw files,");
             ui.label("DC/AC sweeps, analysis, and live debugging of Verilator simulations.");

@@ -509,6 +509,7 @@ impl App {
             Cmd::ZoomIn => self.m.view.zoom(0.5, mid, end),
             Cmd::ZoomOut => self.m.view.zoom(2.0, mid, end),
             Cmd::Fit => self.m.view = self.m.fit(),
+            Cmd::FitVertical => self.fit_vertical(),
             Cmd::ZoomCursors => self.zoom_to_cursors(),
             Cmd::ZoomBack => self.zoom_back(),
             Cmd::PlotsAuto => self.m.plots = Plots::Auto,
@@ -728,10 +729,17 @@ impl App {
                 self.m.view.zoom(2.0, mid, end);
             }
             if ui
-                .add(egui::Button::new("Fit").shortcut_text("F"))
+                .add(egui::Button::new("Fit horizontal").shortcut_text("F"))
                 .clicked()
             {
                 self.m.view = self.m.fit();
+                ui.close();
+            }
+            if ui
+                .add(egui::Button::new("Fit vertical").shortcut_text("Shift+F"))
+                .clicked()
+            {
+                self.fit_vertical();
                 ui.close();
             }
             if ui
@@ -1247,10 +1255,17 @@ impl App {
             ui.close();
         }
         if ui
-            .add(egui::Button::new("Fit").shortcut_text("F"))
+            .add(egui::Button::new("Fit horizontal").shortcut_text("F"))
             .clicked()
         {
             self.m.view = self.m.fit();
+            ui.close();
+        }
+        if ui
+            .add(egui::Button::new("Fit vertical").shortcut_text("Shift+F"))
+            .clicked()
+        {
+            self.fit_vertical();
             ui.close();
         }
         if ui
@@ -1282,6 +1297,14 @@ impl App {
         if ui.button("Export waves…").clicked() {
             self.export.open = true;
             ui.close();
+        }
+    }
+
+    /// View ▸ Fit vertical: every row back to its normal height, in all
+    /// windows; analog panels then share the window's height equally.
+    fn fit_vertical(&mut self) {
+        for i in 0..self.m.lanes.len() {
+            self.m.set_size(&[i], 1.0);
         }
     }
 
@@ -1319,8 +1342,21 @@ impl App {
             if ui.button("➖").on_hover_text("Zoom out (-)").clicked() {
                 self.m.view.zoom(2.0, mid, end);
             }
-            if ui.button("Fit").on_hover_text("Whole trace (F)").clicked() {
+            if ui
+                .button("Fit ↔")
+                .on_hover_text("Fit horizontal: whole trace (F)")
+                .clicked()
+            {
                 self.m.view = self.m.fit();
+            }
+            if ui
+                .button("Fit ↕")
+                .on_hover_text(
+                    "Fit vertical: every panel back to its normal height (Shift+F)",
+                )
+                .clicked()
+            {
+                self.fit_vertical();
             }
             if ui
                 .button("A↔B")
@@ -1487,7 +1523,11 @@ impl App {
                 self.m.view.zoom(2.0, mid, end);
             }
             if i.key_pressed(Key::F) {
-                self.m.view = self.m.fit();
+                if i.modifiers.shift {
+                    self.fit_vertical();
+                } else {
+                    self.m.view = self.m.fit();
+                }
             }
             if i.key_pressed(Key::ArrowLeft) {
                 self.m.view.pan(-0.2, end);
@@ -3200,6 +3240,7 @@ impl eframe::App for App {
                 "about" => Some("rsvsim-about"),
                 _ => None,
             };
+            self.about_open |= self.shot.target == "about";
             crate::window::set_solo(ctx, key);
         }
         if let Some(lv) = self.live.as_mut() {
@@ -3724,6 +3765,28 @@ mod tests {
         let at = h(&a)[0];
         drive(&mut a, Modifiers::NONE, drag_from(edge(at), edge(-100.0)));
         assert!(h(&a)[0] >= 39.0, "{:?}", h(&a));
+        // F changes only the time range, Shift+F only the heights
+        let press = |a: &mut App, modifiers: Modifiers| {
+            let input = RawInput {
+                events: vec![Event::Key {
+                    key: Key::F,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                }],
+                modifiers,
+                ..Default::default()
+            };
+            let _ = egui::Context::default().run(input, |ctx| a.keys(ctx));
+        };
+        a.m.view.zoom(0.5, 0.0, a.m.end);
+        let zoomed = a.m.view;
+        press(&mut a, Modifiers::SHIFT);
+        assert_eq!(h(&a), [216.0, 216.0, ROW_H]);
+        assert_eq!(a.m.view, zoomed);
+        press(&mut a, Modifiers::NONE);
+        assert_eq!(a.m.view, a.m.fit());
     }
 
     #[test]
