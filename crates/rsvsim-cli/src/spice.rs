@@ -59,11 +59,62 @@ fn shared_folder(cwd: &Path, circuit: &Path, raw: &Path) -> PathBuf {
     circuit.parent().unwrap_or(cwd).to_path_buf()
 }
 
+/// The folder `docker.pdk`, if set.
+fn pdk_folder(config: &Config) -> Result<Option<String>, String> {
+    let Some(p) = config.get_str("docker.pdk") else {
+        return Ok(None);
+    };
+    let p = std::path::absolute(p).map_err(|e| format!("{p}: {e}"))?;
+    if !p.is_dir() {
+        return Err(format!(
+            "docker.pdk: there is no folder {0}. To get SKY130 and IHP PDKs:\n  \
+             docker run --rm -v \"{0}:/out\" ghcr.io/galaxygroot/open-pdks",
+            p.display()
+        ));
+    }
+    Ok(Some(p.to_string_lossy().into_owned()))
+}
+
+/// A copy of the circuit beside it, for one run.
+struct TempCircuit(PathBuf);
+
+impl Drop for TempCircuit {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// The circuit with the PDK's paths as the container sees them, or `None` if
+/// it can be used as it is.
+fn translated(
+    circuit: &Path,
+    pdk: Option<&str>,
+) -> Result<Option<TempCircuit>, String> {
+    let Some(pdk) = pdk.filter(|p| docker::pdk_root(p) != *p) else {
+        return Ok(None);
+    };
+    let bytes = std::fs::read(circuit)
+        .map_err(|e| format!("{}: {e}", circuit.display()))?;
+    let text = String::from_utf8_lossy(&bytes);
+    let new = docker::replace_root(&text, pdk, docker::pdk_root(pdk));
+    if new == text {
+        return Ok(None);
+    }
+    let copy = TempCircuit(
+        circuit
+            .with_extension(format!("rsvsim-{}.tmp.cir", std::process::id())),
+    );
+    std::fs::write(&copy.0, new)
+        .map_err(|e| format!("{}: {e}", copy.0.display()))?;
+    Ok(Some(copy))
+}
+
 /// The `docker run` of ngspice on `circuit`.
 fn docker_command(
     config: &Config,
     json: bool,
     ascii: bool,
+    pdk: Option<&str>,
     (raw, log, circuit): (&Path, &Path, &Path),
 ) -> Result<(Command, String), String> {
     let full = |p: &Path| {
@@ -108,6 +159,20 @@ fn docker_command(
             ["--env".to_string(), "SPICE_ASCIIRAWFILE=1".to_string()],
         );
     }
+    if let Some(host) = pdk {
+        let root = docker::pdk_root(host);
+        let mut more = vec![
+            "-v".to_string(),
+            format!("{host}:{root}:ro"),
+            "--env".to_string(),
+            format!("PDK_ROOT={root}"),
+        ];
+        // the PDK's own .spiceinit uses both
+        if let Ok(name) = std::env::var("PDK") {
+            more.extend(["--env".to_string(), format!("PDK={name}")]);
+        }
+        args.splice(2..2, more);
+    }
     let mut cmd = Command::new(docker);
     cmd.args(args);
     Ok((cmd, image))
@@ -136,9 +201,14 @@ pub fn run(g: Global, o: SpiceOpts) -> CmdResult {
     // a stale raw file must not pass for this run's result
     let _ = std::fs::remove_file(&raw);
     let in_docker = use_docker(&config, o.backend);
+    let mut _copy = None; // removed when this function returns
     let (mut cmd, ngspice) = if in_docker {
-        let files = (raw.as_path(), log.as_path(), o.circuit);
-        let (cmd, image) = docker_command(&config, g.json, o.ascii, files)?;
+        let pdk = pdk_folder(&config)?;
+        _copy = translated(o.circuit, pdk.as_deref())?;
+        let circuit = _copy.as_ref().map_or(o.circuit, |c| c.0.as_path());
+        let files = (raw.as_path(), log.as_path(), circuit);
+        let (cmd, image) =
+            docker_command(&config, g.json, o.ascii, pdk.as_deref(), files)?;
         (cmd, format!("ngspice in Docker ({image})"))
     } else {
         let ngspice = find_ngspice(&config).ok_or(
@@ -210,6 +280,13 @@ pub fn run(g: Global, o: SpiceOpts) -> CmdResult {
         }
         if problems.is_empty() {
             msg.push_str("\n  does the circuit have an analysis line (.tran, .dc, .ac, .op)?");
+        }
+        if in_docker && log_text.to_ascii_lowercase().contains("could not find")
+        {
+            msg.push_str(
+                "\n  the container sees only the circuit's folder and the PDK folder: \
+                 set it with `rsvsim config set docker.pdk <folder>`",
+            );
         }
         return Err(msg);
     }

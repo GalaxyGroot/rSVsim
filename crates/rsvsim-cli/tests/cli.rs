@@ -423,6 +423,25 @@ fn spice_runs_ngspice_in_docker() {
     run(&["spice", "lp.cir", "--backend", "native"]);
     assert!(!p.join("args").exists(), "Docker was used");
 
+    // a folder with PDKs, at the same path in the container
+    let pdks = p.join("pdks");
+    let set = format!("pdk = '{}'\n{docker}", pdks.display());
+    write_rc("eda:1", &set);
+    let o = run(&["spice", "lp.cir"]);
+    assert!(stderr(&o).contains("docker.pdk: there is no folder"));
+    fs::create_dir(&pdks).unwrap();
+    let o = run(&["spice", "lp.cir"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let args = fs::read_to_string(p.join("args")).unwrap();
+    assert!(
+        args.contains(&format!(
+            "-v {0}:{0}:ro --env PDK_ROOT={0}",
+            pdks.display()
+        )),
+        "{args}"
+    );
+    write_rc("eda:1", docker);
+
     // the raw file must be in a folder the container sees
     let o = run(&["spice", "lp.cir", "-r", "/elsewhere/x.raw"]);
     assert!(

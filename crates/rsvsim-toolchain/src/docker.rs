@@ -137,6 +137,48 @@ pub fn map_args(host_root: &str, args: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// Where a container sees a folder that isn't part of the project: at its own
+/// path if Linux can have it, so files that name it work as they are, else
+/// (Windows) at `/pdk`.
+pub fn pdk_root(host: &str) -> &str {
+    if host.starts_with('/') { host } else { "/pdk" }
+}
+
+/// `text` with the paths below the Windows folder `host` changed to paths
+/// below `container`. Either slash and any letter case match.
+pub fn replace_root(text: &str, host: &str, container: &str) -> String {
+    let same = |a: u8, b: u8| {
+        let slash = |c| if c == b'\\' { b'/' } else { c };
+        slash(a).eq_ignore_ascii_case(&slash(b))
+    };
+    let host = host.trim_end_matches(['/', '\\']).as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut before = ' ';
+    while let Some(c) = rest.chars().next() {
+        let b = rest.as_bytes();
+        let found = !host.is_empty()
+            && !before.is_alphanumeric()
+            && b.len() > host.len()
+            && matches!(b[host.len()], b'/' | b'\\')
+            && b.iter().zip(host).all(|(a, h)| same(*a, *h));
+        if found && let Some(tail) = rest.get(host.len()..) {
+            let end = tail
+                .find(|c: char| c.is_whitespace() || c == '"' || c == '\'')
+                .unwrap_or(tail.len());
+            out.push_str(container);
+            out.push_str(&tail[..end].replace('\\', "/"));
+            rest = &tail[end..];
+            before = ' ';
+        } else {
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+            before = c;
+        }
+    }
+    out
+}
+
 /// Source files as container paths; files outside the project aren't
 /// mounted, so they are an error.
 pub fn map_sources(
@@ -410,6 +452,21 @@ mod tests {
             network: false,
             entrypoint: None,
             name: None,
+        }
+    }
+
+    #[test]
+    fn pdk_paths_as_the_container_sees_them() {
+        assert_eq!(pdk_root("/opt/pdks"), "/opt/pdks");
+        assert_eq!(pdk_root("D:\\pdks"), "/pdk");
+        let f = |text| replace_root(text, "D:\\my pdks\\", "/pdk");
+        assert_eq!(
+            f(".lib \"d:/my pdks/sky130A/x.lib\" tt\n* µ\n.end\n"),
+            ".lib \"/pdk/sky130A/x.lib\" tt\n* µ\n.end\n"
+        );
+        assert_eq!(f("a='D:\\My PDKs\\b\\c' \\d"), "a='/pdk/b/c' \\d");
+        for same in ["D:/my pdks2/x", "XD:/my pdks/x", "E:/my pdks/x", "D:"] {
+            assert_eq!(f(same), same);
         }
     }
 

@@ -4,6 +4,7 @@
 
 - `rsvsim spice --backend docker` runs the ngspice in the Docker image `docker.image`; to always
   use it: `rsvsim config set spice.backend docker`. Your own ngspice stays the default.
+- `rsvsim config set docker.pdk <folder>`: circuits can use the PDKs in that folder with Docker.
 
 ## 0.1.6
 

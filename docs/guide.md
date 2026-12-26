@@ -166,7 +166,19 @@ rsvsim config set docker.image ghcr.io/galaxygroot/asic-tools
 rsvsim config set spice.backend docker     # back to your own: native
 ```
 
-The container sees the current folder if the circuit and the raw file are in it, else the
+If the circuit uses a PDK, name the folder with your PDKs too. SKY130 and IHP's are in the image
+`ghcr.io/galaxygroot/open-pdks`, which copies them to a folder:
+
+```sh
+docker run --rm -v D:/pdks:/out ghcr.io/galaxygroot/open-pdks
+rsvsim config set docker.pdk D:/pdks
+```
+
+The circuit can then use its full path, such as
+`.lib "D:/pdks/sky130A/libs.tech/ngspice/sky130.lib.spice" tt`. On Windows only the circuit file
+itself can: files that it includes must use relative paths. `PDK_ROOT` is set in the container.
+
+Of your own files, the container sees the current folder if the circuit and the raw file are in it, else the
 circuit's folder, so `.include` and `.lib` files must be there too. `docker.image` is also the
 image `--backend docker` simulates Verilog in, so it needs Verilator if you use both.
 

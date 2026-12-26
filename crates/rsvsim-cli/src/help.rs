@@ -223,7 +223,8 @@ zoom, two cursors, hex/dec/bin/analog lanes, comparison and saved sessions.",
 Runs ngspice in batch mode and can plot the result or open it in a window.
 ngspice comes from `tools.ngspice` in .rsvsimrc, else from PATH. To use the
 ngspice in a Docker image instead, set `docker.image` to an image that has it
-and add --backend docker, or set `spice.backend` to docker.",
+and add --backend docker, or set `spice.backend` to docker. `docker.pdk` is the
+folder with your PDKs, if the circuit uses one.",
         examples: &[
             "rsvsim spice rc.cir",
             "rsvsim spice bp.cir --plot \"v(out)\" --plot \"vp(out)\" -o bode.png",
