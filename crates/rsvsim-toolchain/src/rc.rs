@@ -119,6 +119,11 @@ pub const KEYS: &[KeySpec] = &[
         help: "Docker image for --backend docker",
     },
     KeySpec {
+        key: "spice.backend",
+        kind: Kind::Choice(&["native", "docker"]),
+        help: "where `rsvsim spice` runs ngspice: native (default), or docker (docker.image)",
+    },
+    KeySpec {
         key: "msvc.vcvars",
         kind: Kind::Path,
         help: "vcvars64.bat of the MSVC install (Windows)",

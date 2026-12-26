@@ -172,7 +172,17 @@ pub fn run(json: bool) -> CmdResult {
         },
     });
 
+    let in_docker = crate::spice::use_docker(&config, None);
     checks.push(match crate::spice::find_ngspice(&config) {
+        _ if in_docker => Check {
+            name: "ngspice",
+            status: "info",
+            detail: format!(
+                "in the Docker image {} (spice.backend = docker)",
+                crate::sim::docker_image(&config)
+            ),
+            fix: vec![],
+        },
         Some(p) => Check {
             name: "ngspice",
             status: "ok",

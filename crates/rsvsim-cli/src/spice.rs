@@ -1,20 +1,25 @@
 //! `rsvsim spice`: run an ngspice circuit in batch mode, then plot the raw
 //! file or open it in rsvsim-vision. ngspice comes from `tools.ngspice` in
-//! .rsvsimrc, else from PATH (plus `env.path_prepend`).
+//! .rsvsimrc, else from PATH (plus `env.path_prepend`); with
+//! `spice.backend = docker` (or `--backend docker`) it runs in the Docker image.
 
 use std::{
     path::{Path, PathBuf},
     process::{Command, ExitCode},
 };
 
-use rsvsim_toolchain::{os, rc::Config};
+use rsvsim_toolchain::{
+    docker::{self, DockerRun},
+    os,
+    rc::Config,
+};
 use serde_json::json;
 
 use crate::{
-    cli::Window,
+    cli::{Backend, Window},
     output::{CmdResult, print_json},
     setup::resolve,
-    sim::{Global, load_config},
+    sim::{Global, docker_ready, load_config},
     toolchain, wave,
 };
 
@@ -36,10 +41,83 @@ pub fn version(ngspice: &Path) -> Option<String> {
         .map(|l| l.trim().trim_start_matches("** ").to_string())
 }
 
+/// `--backend`, else `spice.backend` in `.rsvsimrc` (default native).
+pub fn use_docker(config: &Config, flag: Option<Backend>) -> bool {
+    match flag {
+        Some(b) => b == Backend::Docker,
+        None => config.get_str("spice.backend") == Some("docker"),
+    }
+}
+
+/// The folder the container sees: the current folder if the files are in it
+/// (but not a whole drive), else the circuit's own.
+fn shared_folder(cwd: &Path, circuit: &Path, raw: &Path) -> PathBuf {
+    let whole_drive = cwd.parent().is_none();
+    if !whole_drive && circuit.starts_with(cwd) && raw.starts_with(cwd) {
+        return cwd.to_path_buf();
+    }
+    circuit.parent().unwrap_or(cwd).to_path_buf()
+}
+
+/// The `docker run` of ngspice on `circuit`.
+fn docker_command(
+    config: &Config,
+    json: bool,
+    ascii: bool,
+    (raw, log, circuit): (&Path, &Path, &Path),
+) -> Result<(Command, String), String> {
+    let full = |p: &Path| {
+        std::path::absolute(p).map_err(|e| format!("{}: {e}", p.display()))
+    };
+    let (raw, log, circuit) = (full(raw)?, full(log)?, full(circuit)?);
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let root = shared_folder(&cwd, &circuit, &raw);
+    if !raw.starts_with(&root) {
+        return Err(format!(
+            "with Docker the raw file must be in the circuit's folder ({}) or \
+             below it",
+            root.display()
+        ));
+    }
+    let (docker, image) = docker_ready(config, json)?;
+    let run = DockerRun {
+        image: image.clone(),
+        host_root: root.to_string_lossy().into_owned(),
+        workdir: String::new(),
+        user: docker::host_user(),
+        network: false,
+        entrypoint: None,
+        name: None,
+    };
+    let text = |p: &Path| p.to_string_lossy().into_owned();
+    let mut args = run.tool(
+        "ngspice",
+        &[
+            "-b".into(),
+            "-r".into(),
+            text(&raw),
+            "-o".into(),
+            text(&log),
+            text(&circuit),
+        ],
+    );
+    if ascii {
+        // after `run --rm`
+        args.splice(
+            2..2,
+            ["--env".to_string(), "SPICE_ASCIIRAWFILE=1".to_string()],
+        );
+    }
+    let mut cmd = Command::new(docker);
+    cmd.args(args);
+    Ok((cmd, image))
+}
+
 pub struct SpiceOpts<'a> {
     pub circuit: &'a Path,
     pub raw: Option<&'a Path>,
     pub ascii: bool,
+    pub backend: Option<Backend>,
     pub plot: &'a [String],
     pub output: &'a Path,
     pub vision: bool,
@@ -50,11 +128,6 @@ pub fn run(g: Global, o: SpiceOpts) -> CmdResult {
         return Err(format!("{} is not a file", o.circuit.display()));
     }
     let config = load_config()?;
-    let ngspice = find_ngspice(&config).ok_or(
-        "ngspice not found: install it (macOS `brew install ngspice`, Linux \
-         `sudo apt install ngspice`, Windows: ngspice.sourceforge.io), or save its path \
-         with `rsvsim config set tools.ngspice <path>`",
-    )?;
     let raw = o
         .raw
         .map(Path::to_path_buf)
@@ -62,24 +135,45 @@ pub fn run(g: Global, o: SpiceOpts) -> CmdResult {
     let log = raw.with_extension("log");
     // a stale raw file must not pass for this run's result
     let _ = std::fs::remove_file(&raw);
-    let mut cmd = Command::new(&ngspice);
-    cmd.arg("-b")
-        .arg("-r")
-        .arg(&raw)
-        .arg("-o")
-        .arg(&log)
-        .arg(o.circuit);
-    if o.ascii {
-        cmd.env("SPICE_ASCIIRAWFILE", "1");
-    }
+    let in_docker = use_docker(&config, o.backend);
+    let (mut cmd, ngspice) = if in_docker {
+        let files = (raw.as_path(), log.as_path(), o.circuit);
+        let (cmd, image) = docker_command(&config, g.json, o.ascii, files)?;
+        (cmd, format!("ngspice in Docker ({image})"))
+    } else {
+        let ngspice = find_ngspice(&config).ok_or(
+            "ngspice not found: install it (macOS `brew install ngspice`, Linux \
+             `sudo apt install ngspice`, Windows: ngspice.sourceforge.io), save its path \
+             with `rsvsim config set tools.ngspice <path>`, or use one in Docker with \
+             `--backend docker`",
+        )?;
+        let mut cmd = Command::new(&ngspice);
+        cmd.arg("-b")
+            .arg("-r")
+            .arg(&raw)
+            .arg("-o")
+            .arg(&log)
+            .arg(o.circuit);
+        if o.ascii {
+            cmd.env("SPICE_ASCIIRAWFILE", "1");
+        }
+        (cmd, ngspice.display().to_string())
+    };
     if !g.json {
-        eprintln!("running {} on {}", ngspice.display(), o.circuit.display());
+        eprintln!("running {ngspice} on {}", o.circuit.display());
     }
     // ngspice prints a banner; keep it out of the way unless something fails
     let out = cmd
         .output()
-        .map_err(|e| format!("can't run {}: {e}", ngspice.display()))?;
+        .map_err(|e| format!("can't run {ngspice}: {e}"))?;
     let status = out.status;
+    if in_docker && status.code() == Some(127) {
+        return Err(format!(
+            "there is no ngspice in the Docker image {}: choose one that has it \
+             with `rsvsim config set docker.image <image>`, or use --backend native",
+            crate::sim::docker_image(&config)
+        ));
+    }
     let log_text = format!(
         "{}\n{}\n{}",
         std::fs::read_to_string(&log).unwrap_or_default(),
@@ -169,4 +263,22 @@ pub fn run(g: Global, o: SpiceOpts) -> CmdResult {
         );
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_container_sees_the_folder_with_the_files() {
+        let f = |cwd: &str, circuit: &str, raw: &str| {
+            shared_folder(Path::new(cwd), Path::new(circuit), Path::new(raw))
+        };
+        // both below the current folder: `.include ../models` works
+        assert_eq!(f("/p", "/p/tb/a.cir", "/p/out/a.raw"), Path::new("/p"));
+        // elsewhere: the circuit's folder
+        assert_eq!(f("/q", "/p/tb/a.cir", "/p/tb/a.raw"), Path::new("/p/tb"));
+        // never a whole drive
+        assert_eq!(f("/", "/p/a.cir", "/p/a.raw"), Path::new("/p"));
+    }
 }

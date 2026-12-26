@@ -218,6 +218,11 @@ pub enum Command {
         /// Write an ASCII raw file instead of a binary one.
         #[arg(long)]
         ascii: bool,
+        /// Where ngspice runs: on this computer, or in the Docker image
+        /// `docker.image` (default: `spice.backend` in .rsvsimrc, else
+        /// native).
+        #[arg(long, value_enum)]
+        backend: Option<Backend>,
         /// Plot these signals afterwards (as for `rsvsim plot`), to --output.
         #[arg(long = "plot", value_name = "SIGNAL")]
         plot: Vec<String>,

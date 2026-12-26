@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.7
+
+- `rsvsim spice --backend docker` runs the ngspice in the Docker image `docker.image`; to always
+  use it: `rsvsim config set spice.backend docker`. Your own ngspice stays the default.
+
 ## 0.1.6
 
 - Calculator: `rsvsim calc "rms(v(out))"` on the command line, and a Calculator panel in

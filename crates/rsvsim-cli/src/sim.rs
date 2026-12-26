@@ -111,12 +111,11 @@ pub struct DockerCtx {
     pub(crate) run: DockerRun,
 }
 
-/// Find Docker and the image for `project`; pull the image on first use.
-fn docker_ctx(
+/// Docker and the image to use; pulls the image on first use.
+pub(crate) fn docker_ready(
     config: &Config,
-    project: &Project,
     json: bool,
-) -> Result<DockerCtx, String> {
+) -> Result<(PathBuf, String), String> {
     let docker = docker_program(config);
     let image = docker_image(config);
     if !docker::image_present(&docker, &image)? {
@@ -138,6 +137,16 @@ fn docker_ctx(
             return Err(format!("`docker pull {image}` failed"));
         }
     }
+    Ok((docker, image))
+}
+
+/// Find Docker and the image for `project`; pull the image on first use.
+fn docker_ctx(
+    config: &Config,
+    project: &Project,
+    json: bool,
+) -> Result<DockerCtx, String> {
+    let (docker, image) = docker_ready(config, json)?;
     Ok(DockerCtx {
         docker,
         run: DockerRun {

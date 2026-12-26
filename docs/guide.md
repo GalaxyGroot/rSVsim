@@ -157,7 +157,20 @@ only: DC and AC sweeps have no calculator yet.
 `circuit.log` (`--ascii` for a text raw file); `--plot SIGNAL... -o out.png` plots it and
 `--vision` opens it. ngspice comes from `tools.ngspice` in `~/.rsvsimrc`
 (`rsvsim config set tools.ngspice /path/to/ngspice`), else from PATH; `rsvsim doctor` shows
-which one is used. Note that ngspice's own `.meas` reads an AC `v(out)` as its real part.
+which one is used. The ngspice in a Docker image works too: name an image that has one, such as
+`ghcr.io/galaxygroot/asic-tools`, and choose
+it for every run, or for one with `--backend docker`:
+
+```sh
+rsvsim config set docker.image ghcr.io/galaxygroot/asic-tools
+rsvsim config set spice.backend docker     # back to your own: native
+```
+
+The container sees the current folder if the circuit and the raw file are in it, else the
+circuit's folder, so `.include` and `.lib` files must be there too. `docker.image` is also the
+image `--backend docker` simulates Verilog in, so it needs Verilator if you use both.
+
+Note that ngspice's own `.meas` reads an AC `v(out)` as its real part.
 
 ### Waveform window
 

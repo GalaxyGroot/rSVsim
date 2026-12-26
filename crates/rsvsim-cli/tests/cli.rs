@@ -355,6 +355,92 @@ fn spice_runs_ngspice_from_the_rc_file() {
     );
 }
 
+/// A stand-in `docker`: the image has ngspice unless its name says otherwise.
+#[cfg(unix)]
+#[test]
+fn spice_runs_ngspice_in_docker() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().canonicalize().unwrap();
+    let rc = p.join("rc");
+    let fake = p.join("docker");
+    fs::write(p.join("ac.raw.src"), AC_RAW).unwrap();
+    fs::write(p.join("lp.cir"), "* low pass\n.ac dec 1 1k 100k\n.end\n")
+        .unwrap();
+    fs::write(
+        &fake,
+        format!(
+            "#!/bin/sh\n[ \"$1\" = image ] && exit 0\necho \"$*\" > '{0}/args'\n\
+             case \"$*\" in *without*) exit 127;; esac\n\
+             cp '{0}/ac.raw.src' '{0}/lp.raw'\n",
+            p.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let write_rc = |image: &str, spice: &str| {
+        fs::write(
+            &rc,
+            format!(
+                "version = 1\n[tools]\ndocker = '{}'\n[docker]\nimage = '{image}'\n{spice}",
+                fake.display()
+            ),
+        )
+        .unwrap();
+    };
+    let run = |args: &[&str]| {
+        let _ = fs::remove_file(p.join("args"));
+        Command::new(env!("CARGO_BIN_EXE_rsvsim"))
+            .args(args)
+            .current_dir(&p)
+            .env("RSVSIM_RC", &rc)
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .unwrap()
+    };
+    let docker = "[spice]\nbackend = 'docker'\n";
+
+    // for one run
+    write_rc("eda:1", "");
+    let o = run(&["spice", "lp.cir", "--backend", "docker"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stderr(&o).contains("ngspice in Docker (eda:1)"));
+    let args = fs::read_to_string(p.join("args")).unwrap();
+    assert!(
+        args.contains(&format!("-v {}:/work", p.display()))
+            && args.contains(
+                "--entrypoint ngspice eda:1 -b -r /work/lp.raw -o /work/lp.log /work/lp.cir"
+            ),
+        "{args}"
+    );
+
+    // from the settings, and back for one run
+    write_rc("eda:1", docker);
+    let o = run(&["spice", "lp.cir", "--ascii"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let args = fs::read_to_string(p.join("args")).unwrap();
+    assert!(args.contains("--env SPICE_ASCIIRAWFILE=1"), "{args}");
+    run(&["spice", "lp.cir", "--backend", "native"]);
+    assert!(!p.join("args").exists(), "Docker was used");
+
+    // the raw file must be in a folder the container sees
+    let o = run(&["spice", "lp.cir", "-r", "/elsewhere/x.raw"]);
+    assert!(
+        stderr(&o).contains("with Docker the raw file"),
+        "{}",
+        stderr(&o)
+    );
+
+    // an image without ngspice
+    write_rc("without:1", docker);
+    let o = run(&["spice", "lp.cir"]);
+    assert!(
+        stderr(&o).contains("no ngspice in the Docker image without:1"),
+        "{}",
+        stderr(&o)
+    );
+}
+
 #[test]
 fn plot_draws_derived_signals() {
     let d = tempfile::tempdir().unwrap();
