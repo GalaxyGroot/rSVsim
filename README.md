@@ -105,6 +105,7 @@ Something missing? `rsvsim doctor` tells you what, and how to fix it.
 | `rsvsim debug` | breakpoints, stepping, and even stepping back |
 | `rsvsim vision` | a waveform window: digital and analog plots, merge, zoom, cursors, compare two runs |
 | `rsvsim plot` | waveforms as PNG, SVG, PDF or HTML |
+| `rsvsim calc` | a calculator for signals: RMS, frequency, rise time, delay and more |
 | `rsvsim spice` | run ngspice circuits and plot the results |
 
 You can also test your HDL modules from Rust.

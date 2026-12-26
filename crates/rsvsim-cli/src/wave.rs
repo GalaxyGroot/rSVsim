@@ -121,7 +121,7 @@ const NO_VIEWER: &str = "no waveform viewer found. Install Surfer (https://surfe
      `rsvsim config set tools.wave_viewer <path>`";
 
 /// The given trace, or the newest one in the project.
-fn trace_path(cwd: &Path, file: Option<&str>) -> Result<PathBuf, String> {
+pub fn trace_path(cwd: &Path, file: Option<&str>) -> Result<PathBuf, String> {
     Ok(match file {
         Some(f) => {
             let p = cwd.join(f);
@@ -172,7 +172,7 @@ pub fn open(g: Global, file: Option<&str>) -> CmdResult {
 }
 
 /// `[from, to]` in zs; open ends are the trace start and end.
-fn window(w: &Window, unit: Zs, end: Zs) -> Result<(Zs, Zs), String> {
+pub fn window(w: &Window, unit: Zs, end: Zs) -> Result<(Zs, Zs), String> {
     let from = w.from.as_deref().map(|t| parse_time(t, unit)).transpose()?;
     let to = w.to.as_deref().map(|t| parse_time(t, unit)).transpose()?;
     let (from, to) =
@@ -818,9 +818,12 @@ pub fn plot(g: Global, o: PlotOpts) -> CmdResult {
             .cloned()
             .collect();
         let loaded = source.load(&inputs);
-        let sig = d.compute(&|n| {
-            loaded.iter().chain(derived.iter()).find(|s| s.name == n)
-        });
+        let sig = d
+            .compute(
+                &|n| loaded.iter().chain(derived.iter()).find(|s| s.name == n),
+                (0, source.end()),
+            )
+            .map_err(|e| format!("--expr {spec}: {e}"))?;
         names.push(name);
         derived.push(sig);
     }

@@ -154,6 +154,26 @@ pub enum Command {
         #[command(flatten)]
         window: Window,
     },
+    /// Calculate with numbers and signals: averages, RMS, rise times, ...
+    Calc {
+        /// The .vcd, .fst, .csv or ngspice .raw file (only for signals), then
+        /// the formulas, each in quotes. `a=5` saves a number for the next
+        /// formulas. Without a formula: a prompt.
+        #[arg(value_name = "[FILE] FORMULA")]
+        args: Vec<String>,
+        /// The waveform file, if it isn't the first argument; signals without
+        /// a file come from the latest trace.
+        #[arg(long)]
+        file: Option<String>,
+        /// Time unit of a CSV file whose time column names none.
+        #[arg(long, default_value = "ns")]
+        time_unit: String,
+        /// List every function.
+        #[arg(long)]
+        functions: bool,
+        #[command(flatten)]
+        window: Window,
+    },
     /// Open the waveform window (rsvsim-vision).
     Vision {
         /// The .vcd, .fst, .csv or ngspice .raw file; defaults to the latest

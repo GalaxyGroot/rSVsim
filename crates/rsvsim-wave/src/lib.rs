@@ -8,6 +8,7 @@ mod trace;
 pub mod analysis;
 pub mod csv;
 pub mod expr;
+pub mod measure;
 pub mod plot;
 pub mod raw;
 pub mod vector;

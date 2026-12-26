@@ -2,6 +2,7 @@
 //! Linux and macOS. See `docs/plan.md`: section 4 lists the commands,
 //! section 5 the phases. Every command in section 4 is implemented.
 
+mod calc;
 mod cli;
 mod config;
 mod debug;
@@ -214,6 +215,22 @@ fn main() -> ExitCode {
                 compare: compare.as_deref(),
                 log: log.as_deref(),
                 analysis: analysis.as_deref(),
+            },
+        ),
+        Command::Calc {
+            args,
+            file,
+            time_unit,
+            functions,
+            window,
+        } => calc::calc(
+            g,
+            calc::CalcOpts {
+                args,
+                file: file.as_deref(),
+                time_unit,
+                list: *functions,
+                window,
             },
         ),
         Command::Plot {

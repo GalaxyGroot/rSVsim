@@ -5,6 +5,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app;
+mod calculator;
 mod export;
 mod help;
 mod icon;
@@ -110,10 +111,14 @@ struct Args {
     #[arg(long, hide = true, default_value_t = 1)]
     windows: usize,
     /// Which window --screenshot captures: main, help, about, debug,
-    /// analysis.
+    /// analysis, calculator.
     #[arg(long, hide = true)]
     shot_window: Option<String>,
-    /// Start with these panels in their own window: debug, analysis.
+    /// Open the Calculator and calculate this formula, repeatable.
+    #[arg(long, value_name = "FORMULA")]
+    calc: Vec<String>,
+    /// Start with these panels in their own window: debug, analysis,
+    /// calculator.
     #[arg(long, hide = true, value_delimiter = ',')]
     pop: Vec<String>,
     /// The debugger command line (after `--`).
@@ -269,6 +274,11 @@ fn run() -> Result<(), String> {
     };
     let mut app = app::App::new(m, start);
     app.export.open = a.export_window;
+    for f in &a.calc {
+        app.calc.show = true;
+        app.calc.text.clone_from(f);
+        app.calc.run(&mut app.m, f);
+    }
     open_window(&title, &a, app)
 }
 
@@ -283,6 +293,7 @@ fn needs_file(a: &Args) -> bool {
         || a.analysis.is_some()
         || !a.add.is_empty()
         || !a.exprs.is_empty()
+        || !a.calc.is_empty()
 }
 
 /// The window without a file: File ▸ Open… opens one.

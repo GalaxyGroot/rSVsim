@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.6
+
+- Calculator: `rsvsim calc "rms(v(out))"` on the command line, and a Calculator panel in
+  `rsvsim-vision` with measurements (average, RMS, frequency, duty cycle, rise and fall time, slew
+  rate, overshoot, delay, ...), math functions, units and a list of results. Right-click a signal to
+  measure it; Ctrl+click selects several. `rsvsim plot --expr` has the same functions.
+- Derived signals moved from the Analysis panel to the Calculator.
+- Formulas: plain decimal numbers are ordinary math now (`1/3` was 0 and `2*8` was 0); `**` is a
+  power; `10k`, `5ns` and `pi` work.
+- Fixed: a flat part of an analog derived signal could be drawn as a slope.
+
 ## 0.1.5
 
 - `rsvsim-vision`: "Fit vertical" (Shift+F, toolbar, View and right-click menus) puts panels

@@ -59,6 +59,7 @@ rsvsim wave query --first "q==5"   # when a condition first holds
 rsvsim wave diff before.vcd after.fst   # where two runs first differ
 rsvsim plot clk q q:analog -o q.png     # plot signals (SVG, PDF, PS/EPS, PNG or HTML with a hover cursor)
 rsvsim plot --file rc.raw "v(out)" "i(v1)" -o rc.svg   # ngspice raw (ASCII or binary)
+rsvsim calc rc.raw "rms(v(out))"   # calculate and measure (below)
 rsvsim spice bp.cir --plot "v(out)" --plot "vp(out)" -o bode.png   # run ngspice, Bode plot
 rsvsim vision                      # waveform window for the latest trace (below)
 rsvsim debug                       # step-through debugger (below)
@@ -112,6 +113,34 @@ shows every value under the mouse. `--expr NAME=EXPR` adds a derived lane (`diff
 `time_ns`, or `--time-unit`) and one numeric column per signal, for example from `$fwrite` or
 ngspice.
 
+### Calculator
+
+The same formulas work in three places: `rsvsim calc` prints a result, `rsvsim plot --expr` draws
+it, and the Calculator panel of `rsvsim vision` does both.
+
+```sh
+rsvsim calc "20*log10(2)"                          # plain math, no file needed
+rsvsim calc rc.raw "rms(v(out))" "rise(v(out))"    # measure signals
+rsvsim calc counter.vcd "freq(clk)" --from 20ns    # only a part of the run
+rsvsim calc rc.raw                                 # a prompt with variables and `ans`
+rsvsim calc --functions                            # every function
+```
+
+- Measurements: `avg rms stddev ymin ymax pp freq period duty rise fall slew overshoot delay cross
+  value integ`. They weigh by time, so the uneven steps of ngspice don't matter. Edges are measured
+  from 10 % to 90 %, delays at 50 %.
+- Signals from signals: `deriv(x)`, `iinteg(x)` (running integral), `clip(x, 1us, 3us)`.
+- Math: `sqrt ln log10 db sin atan2 fact ncr` and more, `pi`, `**` for powers (`^` is XOR of bits).
+  Numbers take SPICE scales: `10k`, `2meg`, `5n`, `5ns`.
+- They mix: `v(out) - avg(v(out))` is a signal, `db(pp(v(out)) / pp(v(in)))` a number. Units follow
+  (`v(a) * i(r)` is in W).
+
+In the window, right-click a signal for **Measure** or **Send to Calculator**. Ctrl+click (⌘ on macOS)
+selects several signals; with two, the right-click menu has their difference, sum, product, ratio and
+delay. Measurements read the whole wave or the part between cursors A and B. **Plot** draws a formula
+as a new lane, which can be used in other formulas and is saved with the session. Time-domain files
+only: DC and AC sweeps have no calculator yet.
+
 ### ngspice: DC and AC analyses
 
 `rsvsim plot` also draws DC and AC analyses from raw files, over the swept quantity:
@@ -135,7 +164,7 @@ which one is used. Note that ngspice's own `.meas` reads an AC `v(out)` as its r
 The window has a menu bar: File (Open…, Compare with…, Load log…, Save/Load session, Save
 screenshot… (PNG of the window), Export waves… (a window: format PDF, SVG, PostScript/EPS (all
 vector, text stays text) or PNG; range: current view, everything or cursors A–B; show cursors A and B; width; title;
-with a preview), Quit), View (zoom, fit horizontal and vertical, zoom back, Analysis panel, B lanes), Debug (with `--gui`) and Help
+with a preview), Quit), View (zoom, fit horizontal and vertical, zoom back, Analysis and Calculator panels, B lanes), Debug (with `--gui`) and Help
 (a keyboard-and-mouse reference, About). ⌘/Ctrl+O opens a file, ⌘/Ctrl+S saves the session.
 Settings (⌘, on macOS in the rsvsim vision menu, Ctrl+, as File ▸ Preferences… elsewhere) pick
 the colour theme (Light, the default; Dark; Classic, black as in GTKWave; System, following the
@@ -173,7 +202,6 @@ they are at the top of the window. Help and About open as windows of their own; 
 
 The "Analysis" button opens a side panel:
 
-- derived signals (`NAME=EXPR`, also `--expr`), shown as normal lanes;
 - search: jump to where a condition such as `q == 5 && valid` next becomes true;
 - glitches: mark pulses shorter than a width on the selected lane;
 - compare: open a second run (`--compare other.vcd`); differing ranges are shaded red and

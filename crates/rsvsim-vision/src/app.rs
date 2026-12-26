@@ -1,6 +1,6 @@
 //! The rsvsim-vision window (egui): toolbar, signal tree, waveform area with
 //! a time ruler, lanes and two cursors, and a status bar with Δt; the
-//! Analysis panel (P8c): derived signals, search, glitches, compare with a
+//! Analysis panel (P8c): search, glitches, compare with a
 //! second file, log markers.
 
 use std::{collections::HashSet, path::PathBuf};
@@ -16,6 +16,7 @@ use rsvsim_wave::{
     plot::{self, Style, axis_unit, radix_text, segments, tick_step},
 };
 
+use crate::calculator::Calculator;
 use crate::model::{
     Model, PALETTE_LEN, Plots, Scope, Units, contains_ci, session_path,
     tick_text, y_axis,
@@ -164,6 +165,7 @@ pub struct App {
     /// Screenshots (`--screenshot`, File ▸ Save screenshot).
     pub shot: Shot,
     ui: AnalysisUi,
+    pub calc: Calculator,
     /// Live debugging (P8d, `rsvsim debug --gui`).
     pub live: Option<crate::liveview::LiveView>,
     help_open: bool,
@@ -239,7 +241,7 @@ impl Scale {
 /// A curve of an analog panel.
 struct Curve<'a> {
     sig: &'a Sig,
-    unit: &'static str,
+    unit: &'a str,
     color: Color32,
     width: f32,
 }
@@ -247,9 +249,6 @@ struct Curve<'a> {
 /// What the Analysis panel's fields hold.
 struct AnalysisUi {
     show: bool,
-    expr_name: String,
-    expr_text: String,
-    expr_msg: Result<String, String>,
     search: String,
     search_msg: Result<String, String>,
     glitch_width: String,
@@ -308,9 +307,8 @@ impl App {
         // started with --compare: show B's lanes too
         let m_has_compare = m.compare.is_some();
         let view = m.view;
-        let m_has_analysis = m.compare.is_some()
-            || !m.markers.is_empty()
-            || m.lanes.iter().any(|l| l.expr.is_some());
+        let m_has_analysis = m.compare.is_some() || !m.markers.is_empty();
+        let m_has_formula = m.lanes.iter().any(|l| l.expr.is_some());
         let compare_path = m
             .compare
             .as_ref()
@@ -336,9 +334,6 @@ impl App {
             analysis_popped: start.pop.iter().any(|p| p == "analysis"),
             ui: AnalysisUi {
                 show: m_has_analysis,
-                expr_name: String::new(),
-                expr_text: String::new(),
-                expr_msg: Ok(String::new()),
                 search: String::new(),
                 search_msg: Ok(String::new()),
                 glitch_width: "2ns".into(),
@@ -350,6 +345,10 @@ impl App {
                 log_msg: Ok(String::new()),
                 log_level: Level::Warning,
             },
+            calc: Calculator::new(
+                m_has_formula,
+                start.pop.iter().any(|p| p == "calculator"),
+            ),
             live: None,
             help_open: start.help,
             about_open: false,
@@ -521,6 +520,8 @@ impl App {
             Cmd::CloseWindow => self.m.close_window(self.m.active),
             Cmd::Analysis => self.ui.show = !self.ui.show,
             Cmd::AnalysisPopped => self.analysis_popped = !self.analysis_popped,
+            Cmd::Calculator => self.calc.show = !self.calc.show,
+            Cmd::CalculatorPopped => self.calc.popped = !self.calc.popped,
             Cmd::BLanes => self.ui.show_b = !self.ui.show_b,
             Cmd::Help => self.help_open = true,
             Cmd::About => self.about_open = true,
@@ -544,6 +545,8 @@ impl App {
             Cmd::PlotsDigital => self.m.plots == Plots::Digital,
             Cmd::Analysis => self.ui.show,
             Cmd::AnalysisPopped => self.analysis_popped,
+            Cmd::Calculator => self.calc.show,
+            Cmd::CalculatorPopped => self.calc.popped,
             Cmd::BLanes => self.ui.show_b,
             _ => self.live.as_ref().is_some_and(|lv| lv.checked(c)),
         }
@@ -565,6 +568,7 @@ impl App {
             }
             Cmd::Open | Cmd::SaveSession | Cmd::LoadSession => !live,
             Cmd::AnalysisPopped => self.ui.show,
+            Cmd::CalculatorPopped => self.calc.show,
             Cmd::NewWindow => self.m.windows < Model::MAX_WINDOWS,
             Cmd::CloseWindow => self.m.windows > 1,
             Cmd::Merge | Cmd::Split => self.analog_lanes() > 1,
@@ -815,6 +819,14 @@ impl App {
                     "Analysis in its own window",
                 ),
             );
+            ui.checkbox(&mut self.calc.show, "Calculator panel");
+            ui.add_enabled(
+                self.calc.show,
+                egui::Checkbox::new(
+                    &mut self.calc.popped,
+                    "Calculator in its own window",
+                ),
+            );
             ui.add_enabled(
                 self.m.compare.is_some(),
                 egui::Checkbox::new(
@@ -916,33 +928,6 @@ impl App {
             _ => {}
         };
         egui::ScrollArea::vertical().show(ui, |ui| {
-            egui::CollapsingHeader::new("Derived signal")
-                .default_open(true)
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label("name");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.ui.expr_name)
-                                .desired_width(80.0),
-                        );
-                    });
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.ui.expr_text)
-                            .hint_text("a - b,  q[3:0],  sel ? x : y")
-                            .desired_width(f32::INFINITY),
-                    );
-                    if ui.button("Add lane").clicked() {
-                        let (n, t) = (
-                            self.ui.expr_name.clone(),
-                            self.ui.expr_text.clone(),
-                        );
-                        self.ui.expr_msg = self
-                            .m
-                            .add_expr(&n, &t)
-                            .map(|()| format!("{n} = {t}"));
-                    }
-                    msg(ui, &self.ui.expr_msg);
-                });
             egui::CollapsingHeader::new("Search")
                 .default_open(true)
                 .show(ui, |ui| {
@@ -1403,8 +1388,11 @@ impl App {
             }
             ui.separator();
             ui.toggle_value(&mut self.ui.show, "Analysis")
+                .on_hover_text("Search, glitches, compare, log markers");
+            ui.toggle_value(&mut self.calc.show, "Calculator")
                 .on_hover_text(
-                    "Derived signals, search, glitches, compare, log markers",
+                    "Math and measurements on signals: v(a) - v(b), rms, \
+                     rise time, frequency",
                 );
         });
     }
@@ -1536,15 +1524,13 @@ impl App {
                 self.m.view.pan(0.2, end);
             }
             if i.key_pressed(Key::ArrowUp) {
-                self.m.selected =
-                    Some(self.m.selected.map_or(0, |s| s.saturating_sub(1)));
+                let i = self.m.selected.map_or(0, |s| s.saturating_sub(1));
+                self.m.select(i, false);
             }
             if i.key_pressed(Key::ArrowDown) && !self.m.lanes.is_empty() {
-                self.m.selected = Some(
-                    self.m
-                        .selected
-                        .map_or(0, |s| (s + 1).min(self.m.lanes.len() - 1)),
-                );
+                let last = self.m.lanes.len() - 1;
+                let i = self.m.selected.map_or(0, |s| (s + 1).min(last));
+                self.m.select(i, false);
             }
             for (key, forward) in [(Key::N, true), (Key::P, false)] {
                 if i.key_pressed(key)
@@ -1923,7 +1909,7 @@ impl App {
                 Row::Lanes(l) if self.is_panel(r) => {
                     let mut units = Units::default();
                     for i in l {
-                        units.of(plot::unit_of(&self.m.lanes[*i].name));
+                        units.of(self.m.unit(&self.m.lanes[*i].name));
                     }
                     units.len()
                 }
@@ -2210,7 +2196,7 @@ impl App {
                             if style == Style::Analog {
                                 let curve = Curve {
                                     sig,
-                                    unit: plot::unit_of(&lane.name),
+                                    unit: self.m.unit(&lane.name),
                                     color: curve_color(lane.color)
                                         .gamma_multiply(0.55),
                                     width: 1.5,
@@ -2328,7 +2314,8 @@ impl App {
         if resp.clicked()
             && let Some(pos) = resp.interact_pointer_pos()
         {
-            if let Some(t) = click(&self.m, pos) {
+            let more = ui.input(|i| i.modifiers.command);
+            if let Some(t) = click(&self.m, pos).filter(|_| !more) {
                 if ui.input(|i| i.modifiers.shift) {
                     self.m.cursor_b = Some(t);
                 } else {
@@ -2336,7 +2323,7 @@ impl App {
                 }
             }
             if let Some(i) = lane_at(&self.m, pos) {
-                self.m.selected = Some(i);
+                self.m.select(i, more);
             }
         }
         if resp.secondary_clicked()
@@ -2442,7 +2429,7 @@ impl App {
                     Vec2::new(r.width(), h),
                 )
             };
-            if self.m.selected == Some(i) {
+            if self.m.is_marked(i) {
                 painter.rect_filled(area, CornerRadius::ZERO, p().selected);
             }
             let y = if lanes.len() == 1 {
@@ -2487,10 +2474,10 @@ impl App {
                 Sense::click_and_drag(),
             );
             if hit.clicked() {
-                self.m.selected = Some(i);
+                self.m.select(i, ui.input(|i| i.modifiers.command));
             }
             if hit.drag_started_by(PointerButton::Primary) {
-                self.m.selected = Some(i);
+                self.m.select(i, false);
                 self.drag = Some(Dragged {
                     name: self.m.lanes[i].name.clone(),
                     lane: Some(i),
@@ -2508,6 +2495,8 @@ impl App {
             return;
         }
         ui.label(egui::RichText::new(&self.m.lanes[i].name).strong());
+        ui.separator();
+        self.calc_menu(ui, i);
         ui.separator();
         ui.label("Show as");
         for s in ["auto", "hex", "dec", "bin", "analog", "digital"] {
@@ -2603,6 +2592,55 @@ impl App {
         }
     }
 
+    /// The Calculator's part of a lane's right-click menu.
+    fn calc_menu(&mut self, ui: &mut egui::Ui, i: usize) {
+        let name = self.m.lanes[i].name.clone();
+        let chosen: Vec<String> =
+            self.m.chosen().into_iter().map(str::to_string).collect();
+        // the first two chosen, if this is one of them
+        if let [a, b, ..] = chosen.as_slice()
+            && chosen.contains(&name)
+        {
+            let (x, y) =
+                (crate::calculator::operand(a), crate::calculator::operand(b));
+            ui.menu_button("Two signals", |ui| {
+                for op in ["-", "+", "*", "/"] {
+                    let f = format!("{x} {op} {y}");
+                    if ui.button(&f).clicked() {
+                        self.calc.text.clone_from(&f);
+                        self.calc.show = true;
+                        self.calc.plot(&mut self.m, "", &f);
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                if ui.button(format!("Delay from {x} to {y}")).clicked() {
+                    self.calc.measure(&mut self.m, "delay", &[a, b]);
+                    ui.close();
+                }
+            });
+        }
+        ui.menu_button("Measure", |ui| {
+            for (label, f) in crate::calculator::MEASURES {
+                if ui.button(*label).clicked() {
+                    self.calc.measure(&mut self.m, f, &[&name]);
+                    ui.close();
+                }
+            }
+        });
+        if ui.button("Send to Calculator").clicked() {
+            let at = Calculator::caret(ui.ctx());
+            self.calc.insert_signal(&name, at);
+            ui.close();
+        }
+        if let Some(text) = self.m.lanes[i].expr.clone()
+            && ui.button("Edit formula").clicked()
+        {
+            self.calc.edit(&name, &text);
+            ui.close();
+        }
+    }
+
     /// Draw a row's lanes; an analog panel returns each lane's scale.
     fn draw_lanes(
         &self,
@@ -2625,10 +2663,10 @@ impl App {
             .iter()
             .filter_map(|i| {
                 let lane = &self.m.lanes[*i];
-                let selected = self.m.selected == Some(*i) && lanes.len() > 1;
+                let selected = self.m.is_marked(*i) && lanes.len() > 1;
                 Some(Curve {
                     sig: self.m.sigs.get(&lane.name)?,
-                    unit: plot::unit_of(&lane.name),
+                    unit: self.m.unit(&lane.name),
                     color: curve_color(lane.color),
                     width: if selected { 2.5 } else { 1.5 },
                 })
@@ -3234,6 +3272,7 @@ impl eframe::App for App {
             let key = match self.shot.target.as_str() {
                 "debug" => Some("rsvsim-debug-panel"),
                 "analysis" => Some("rsvsim-analysis"),
+                "calculator" => Some("rsvsim-calculator"),
                 "help" => Some("rsvsim-help"),
                 "settings" => Some("rsvsim-settings"),
                 "export" => Some("rsvsim-export"),
@@ -3357,6 +3396,36 @@ impl eframe::App for App {
                     self.analysis(ui);
                 });
         }
+        if self.calc.show && self.calc.popped {
+            let mut open = true;
+            crate::window::host(
+                ctx,
+                "rsvsim-calculator",
+                "Calculator — rsvsim vision",
+                [380.0, 560.0],
+                &mut open,
+                crate::window::PANEL,
+                |ui| {
+                    self.calc.ui(ui, &mut self.m);
+                    if let Some(msg) = self.shot.step(ui.ctx(), "calculator") {
+                        self.status = msg;
+                    }
+                },
+            );
+            if !open {
+                self.calc.popped = false;
+            }
+        }
+        if self.calc.show && !self.calc.popped {
+            egui::SidePanel::right("calculator")
+                .resizable(true)
+                .default_width(320.0)
+                .min_width(260.0)
+                .show(ctx, |ui| {
+                    ui.set_min_width(ui.max_rect().width());
+                    self.calc.ui(ui, &mut self.m);
+                });
+        }
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(
             ctx,
             |ui| {
@@ -3374,6 +3443,7 @@ impl eframe::App for App {
                 &crate::help::MOUSE,
                 &crate::help::KEYS,
                 &crate::help::LANES,
+                &crate::help::CALCULATOR,
                 &crate::help::ANALYSIS,
                 &crate::help::FILES,
             ]
@@ -3383,6 +3453,7 @@ impl eframe::App for App {
                 &crate::help::KEYS,
                 &crate::help::LANES,
                 &crate::help::FILES,
+                &crate::help::CALCULATOR,
                 &crate::help::ANALYSIS,
                 &crate::help::LIVE,
             ]
@@ -3787,6 +3858,124 @@ mod tests {
         assert_eq!(a.m.view, zoomed);
         press(&mut a, Modifiers::NONE);
         assert_eq!(a.m.view, a.m.fit());
+    }
+
+    #[test]
+    fn command_click_selects_several_and_the_calculator_draws() {
+        let mut a = analog_app(&["v(a)", "v(b)", "v(c)"]);
+        let name = |a: &mut App, row: f32, m: Modifiers| {
+            let at = Pos2::new(60.0, 34.0 + 152.0 * row + 13.0);
+            let ev = |pressed| Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: m,
+            };
+            drive(
+                a,
+                m,
+                vec![
+                    vec![Event::PointerMoved(at)],
+                    vec![ev(true)],
+                    vec![ev(false)],
+                    vec![],
+                ],
+            );
+        };
+        name(&mut a, 2.0, Modifiers::NONE);
+        assert!(a.m.chosen().is_empty() && a.m.selected == Some(2));
+        name(&mut a, 0.0, Modifiers::COMMAND);
+        assert_eq!(a.m.chosen(), ["v(c)", "v(a)"]);
+        assert!(a.m.is_marked(0) && a.m.is_marked(2) && !a.m.is_marked(1));
+        name(&mut a, 0.0, Modifiers::COMMAND);
+        assert!(a.m.chosen().is_empty());
+        name(&mut a, 1.0, Modifiers::NONE);
+        assert!(!a.m.is_marked(2));
+        // the panel: every tab, a result and an error
+        a.calc.run(&mut a.m, "avg(v(a))");
+        a.calc.run(&mut a.m, "avg(");
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            let _ = ctx.run(RawInput::default(), |ctx| {
+                egui::CentralPanel::default()
+                    .show(ctx, |ui| a.calc.ui(ui, &mut a.m));
+            });
+        }
+    }
+
+    /// Right-click a lane's name, then click entries of the menu by text.
+    fn pick(a: &mut App, lane_y: f32, entries: &[&str]) {
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut frame = |a: &mut App, events: Vec<Event>| {
+            time += 0.5;
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    Pos2::ZERO,
+                    Vec2::new(1000.0, 900.0),
+                )),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| a.waves(ui));
+            })
+        };
+        let click = |pos, button| {
+            [true, false].map(|pressed| Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers: Modifiers::NONE,
+            })
+        };
+        let at = Pos2::new(60.0, lane_y);
+        frame(a, vec![Event::PointerMoved(at)]);
+        for e in click(at, PointerButton::Secondary) {
+            frame(a, vec![e]);
+        }
+        for text in entries {
+            let out = frame(a, vec![]);
+            // the last one drawn is the menu's, on top
+            let at = out
+                .shapes
+                .iter()
+                .rev()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == *text => {
+                        Some(t.pos + t.galley.size() / 2.0)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("no menu entry {text}"));
+            frame(a, vec![Event::PointerMoved(at)]);
+            for e in click(at, PointerButton::Primary) {
+                frame(a, vec![e]);
+            }
+        }
+    }
+
+    #[test]
+    fn the_right_click_menu_measures_and_combines() {
+        let mut a = analog_app(&["v(a)", "v(b)"]);
+        pick(&mut a, 47.0, &["Send to Calculator"]);
+        assert!(a.calc.show);
+        assert_eq!(a.calc.text, "v(a)");
+        pick(&mut a, 47.0, &["Measure", "Peak to peak"]);
+        assert_eq!(a.calc.text, "pp(v(a))");
+        a.m.select(1, false);
+        a.m.select(0, true);
+        pick(&mut a, 47.0, &["Two signals", "v(b) - v(a)"]);
+        assert_eq!(a.m.lanes[2].expr.as_deref(), Some("v(b) - v(a)"));
+        assert_eq!(a.m.value_text(2, 0), "1 V");
+        a.m.remove(1);
+        a.m.remove(0);
+        pick(&mut a, 47.0, &["Edit formula"]);
+        assert_eq!(a.calc.text, "v(b) - v(a)");
+        // Plot again changes the lane instead of adding one
+        a.calc.plot(&mut a.m, "", "v(b) - v(a)");
+        assert_eq!(a.m.lanes.len(), 1);
     }
 
     #[test]

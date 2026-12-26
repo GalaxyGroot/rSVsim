@@ -44,6 +44,8 @@ pub enum Cmd {
     CloseWindow,
     Analysis,
     AnalysisPopped,
+    Calculator,
+    CalculatorPopped,
     BLanes,
     Step,
     StepN,
@@ -176,6 +178,8 @@ pub fn plan(kind: Kind) -> Vec<Menu> {
         view.push(Entry::Sep);
         view.push(check(Cmd::Analysis, "Analysis panel"));
         view.push(check(Cmd::AnalysisPopped, "Analysis in its own window"));
+        view.push(check(Cmd::Calculator, "Calculator panel"));
+        view.push(check(Cmd::CalculatorPopped, "Calculator in its own window"));
         view.push(check(Cmd::BLanes, "B lanes (compared file)"));
     }
     let mut out: Vec<Menu> = vec![("File", file), ("View", view)];

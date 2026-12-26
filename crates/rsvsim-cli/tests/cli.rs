@@ -424,3 +424,61 @@ fn plot_draws_derived_signals() {
         stderr(&o)
     );
 }
+
+#[test]
+fn calc_numbers_signals_and_prompt() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    let rc = p.join("rc");
+    fs::write(&rc, "version = 1\n").unwrap();
+    fs::write(p.join("s.csv"), "time_us,v(a),i(r)\n0,0,2\n10,4,2\n").unwrap();
+    let run = |args: &[&str], input: &str| {
+        use std::io::Write;
+        let mut c = Command::new(env!("CARGO_BIN_EXE_rsvsim"))
+            .args(args)
+            .current_dir(p)
+            .env("RSVSIM_RC", &rc)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _ = c.stdin.take().unwrap().write_all(input.as_bytes());
+        c.wait_with_output().unwrap()
+    };
+    assert_eq!(stdout(&run(&["calc", "2*8"], "")).trim(), "16");
+    let o = run(&["calc", "a=10k", "1/(2*pi*a*1n)"], "");
+    assert_eq!(
+        stdout(&o).lines().collect::<Vec<_>>(),
+        ["a=10k -> 10000", "1/(2*pi*a*1n) = 15915.4943092"]
+    );
+    let o = run(&["calc", "s.csv", "avg(v(a))"], "");
+    assert_eq!(stdout(&o).trim(), "2 V", "{}", stderr(&o));
+    let o = run(
+        &["--json", "calc", "s.csv", "avg(v(a)*i(r))", "--from", "5us"],
+        "",
+    );
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["results"][0]["value"], 6.0);
+    assert_eq!(v["results"][0]["unit"], "W");
+    let o = run(&["calc", "s.csv", "v(a)*2"], "");
+    assert!(stdout(&o).contains("a signal"), "{}", stdout(&o));
+
+    let o = run(&["calc", "s.csv"], "b = pp(v(a))\nb/2\nans+1\nquit\n9\n");
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(stdout(&o).lines().collect::<Vec<_>>(), ["4 V", "2", "3"]);
+    let o = run(&["calc"], "1/0\n1+1\n");
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("not defined"));
+    assert_eq!(stdout(&o).trim(), "2");
+
+    let o = run(&["calc", "rms(v(x))"], "");
+    assert!(!o.status.success());
+    assert!(
+        stderr(&o).contains("name a waveform file"),
+        "{}",
+        stderr(&o)
+    );
+    let o = run(&["calc", "--functions"], "");
+    assert!(stdout(&o).contains("overshoot(x)"));
+}

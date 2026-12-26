@@ -25,7 +25,7 @@ const GROUPS: &[(&str, &[&str])] = &[
     ("Set up", &["setup", "doctor", "config", "init"]),
     ("Simulate", &["lint", "build", "run", "debug", "clean"]),
     ("Test", &["test-sv", "cov", "test"]),
-    ("Waveforms", &["wave", "plot", "vision"]),
+    ("Waveforms", &["wave", "plot", "calc", "vision"]),
     ("Other", &["spice", "ports"]),
 ];
 
@@ -189,6 +189,21 @@ or AC). The output's extension picks SVG, PDF, PostScript, PNG or HTML.",
             "rsvsim plot clk q q:analog -o q.png",
             "rsvsim plot \"dut.*\" --from 50ns --to 200ns -o dut.pdf",
             "rsvsim plot --file ac.raw \"v(out)\" \"vp(out)\" -o bode.svg",
+        ],
+    },
+    Page {
+        path: "calc",
+        details: "\
+Works on plain numbers, or on the signals of a VCD, FST, CSV or ngspice
+transient file. A measurement such as rms() reads the whole run, or the part
+from --from to --to. The same formulas work in `rsvsim plot --expr` and in the
+Calculator of rsvsim vision. Without a formula it opens a prompt with
+variables. Put formulas in quotes; one that starts with a minus goes after --.",
+        examples: &[
+            "rsvsim calc \"20*log10(2)\"",
+            "rsvsim calc rc.raw \"rms(v(out))\" \"rise(v(out))\"",
+            "rsvsim calc counter.vcd \"freq(clk)\" --from 20ns",
+            "rsvsim calc --functions",
         ],
     },
     Page {

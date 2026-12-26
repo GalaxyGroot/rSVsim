@@ -12,7 +12,7 @@ use std::{
 use rsvsim_wave::{
     Sig, Source, Val, Zs,
     analysis::{self, Level, Marker},
-    expr::Derived,
+    expr::{Answer, Derived, Num},
     plot::{self, Style, radix_text, resolve_style},
     resolve_name,
 };
@@ -194,6 +194,9 @@ pub struct LaneCfg {
     /// A derived signal: its expression (`name` is then its own name).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expr: Option<String>,
+    /// The time range (zs) its measurements read, if not the whole run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<[f64; 2]>,
     /// Analog lanes of a window with the same number share one panel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub panel: Option<u32>,
@@ -203,6 +206,14 @@ pub struct LaneCfg {
     /// Its height relative to the others (dragged at the row's edge).
     #[serde(default = "one", skip_serializing_if = "is_one")]
     pub size: f32,
+}
+
+impl LaneCfg {
+    /// The range its measurements read, in a run up to `end`.
+    fn range(&self, end: Zs) -> (Zs, Zs) {
+        self.range
+            .map_or((0, end), |[a, b]| (a.max(0.0) as Zs, b.max(0.0) as Zs))
+    }
 }
 
 fn is_first(window: &usize) -> bool {
@@ -381,6 +392,10 @@ pub struct Model {
     /// The window new lanes go to.
     pub active: usize,
     pub plots: Plots,
+    /// Units of derived signals.
+    units: HashMap<String, String>,
+    /// Lanes chosen together (Ctrl+click), in the order of the clicks.
+    pub marked: Vec<String>,
 }
 
 impl Model {
@@ -406,6 +421,8 @@ impl Model {
             windows: 1,
             active: 0,
             plots: Plots::Auto,
+            units: HashMap::new(),
+            marked: Vec::new(),
             source,
         }
     }
@@ -427,19 +444,23 @@ impl Model {
         for s in self.source.load(&names) {
             self.sigs.insert(s.name.clone(), s);
         }
-        let derived: Vec<(String, String)> = self
+        let derived: Vec<(String, String, (Zs, Zs))> = self
             .lanes
             .iter()
-            .filter_map(|l| l.expr.clone().map(|e| (l.name.clone(), e)))
+            .filter_map(|l| {
+                Some((l.name.clone(), l.expr.clone()?, l.range(self.end)))
+            })
             .collect();
-        for (name, text) in derived {
+        for (name, text, range) in derived {
             let names: Vec<String> = self
                 .expr_names()
                 .into_iter()
                 .filter(|n| *n != name)
                 .collect();
-            if let Ok(d) = Derived::parse(&name, &text, &names) {
-                let sig = d.compute(&|n| self.sigs.get(n));
+            // (a measurement may have nothing to measure yet)
+            if let Ok(sig) = Derived::parse(&name, &text, &names)
+                .and_then(|d| d.compute(&|n| self.sigs.get(n), range))
+            {
                 self.sigs.insert(name, sig);
             }
         }
@@ -478,6 +499,49 @@ impl Model {
 
     /// Add (or redefine) a derived lane `name = text`.
     pub fn add_expr(&mut self, name: &str, text: &str) -> Result<(), String> {
+        self.add_expr_in(name, text, None)
+    }
+
+    /// The unit of a signal: V, A, or what a derived one's formula gives.
+    pub fn unit(&self, name: &str) -> &str {
+        self.units
+            .get(name)
+            .map_or_else(|| plot::unit_of(name), String::as_str)
+    }
+
+    /// Calculate a formula; measurements read `range`, or the whole run.
+    /// `ans` is the calculator's last result.
+    pub fn calculate(
+        &mut self,
+        text: &str,
+        range: Option<(Zs, Zs)>,
+        ans: Option<Num>,
+    ) -> Result<Answer, String> {
+        let d = self.formula(text, ans)?;
+        self.load_missing(d.inputs());
+        d.answer(&|n| self.sigs.get(n), range.unwrap_or((0, self.end)))
+    }
+
+    fn formula(&self, text: &str, ans: Option<Num>) -> Result<Derived, String> {
+        let vars = ans.map(|v| ("ans".to_string(), v)).into_iter().collect();
+        let mut d =
+            Derived::parse_with("result", text, &self.expr_names(), &vars)?;
+        d.units.clone_from(&self.units);
+        Ok(d)
+    }
+
+    /// Whether the formula reads a time range.
+    pub fn has_measurement(&self, text: &str, ans: Option<Num>) -> bool {
+        self.formula(text, ans).is_ok_and(|d| d.measures())
+    }
+
+    /// [`Model::add_expr`], its measurements between two times.
+    pub fn add_expr_in(
+        &mut self,
+        name: &str,
+        text: &str,
+        range: Option<(Zs, Zs)>,
+    ) -> Result<(), String> {
         let name = name.trim();
         if name.is_empty() {
             return Err("give the derived signal a name".into());
@@ -493,12 +557,22 @@ impl Model {
             .into_iter()
             .filter(|n| n != name)
             .collect();
-        let d = Derived::parse(name, text, &names)?;
+        let mut d = Derived::parse(name, text, &names)?;
+        d.units.clone_from(&self.units);
         self.load_missing(d.inputs());
-        let sig = d.compute(&|n| self.sigs.get(n));
+        let range = range.filter(|_| d.measures());
+        let get = |n: &str| self.sigs.get(n);
+        let whole = range.unwrap_or((0, self.end));
+        let unit = match d.answer(&get, whole)? {
+            Answer::Number(_, u) | Answer::Wave(_, u) => u,
+        };
+        let sig = d.compute(&get, whole)?;
+        self.units.insert(name.to_string(), unit);
         self.sigs.insert(name.to_string(), sig);
+        let range = range.map(|(a, b)| [a as f64, b as f64]);
         if let Some(l) = self.lanes.iter_mut().find(|l| l.name == name) {
             l.expr = Some(text.to_string());
+            l.range = range;
         } else {
             let color = self.lanes.len() % PALETTE_LEN;
             self.lanes.push(LaneCfg {
@@ -507,6 +581,7 @@ impl Model {
                 color,
                 group: None,
                 expr: Some(text.to_string()),
+                range,
                 panel: None,
                 window: self.active,
                 size: 1.0,
@@ -527,7 +602,7 @@ impl Model {
     ) -> Result<Option<Zs>, String> {
         let d = Derived::parse("search", text, &self.expr_names())?;
         self.load_missing(d.inputs());
-        let sig = d.compute(&|n| self.sigs.get(n));
+        let sig = d.compute(&|n| self.sigs.get(n), (0, self.end))?;
         Ok(analysis::next_true(&sig, from, forward))
     }
 
@@ -561,7 +636,7 @@ impl Model {
         let mut lanes: Vec<plot::Lane> = Vec::new();
         for row in (0..self.windows).flat_map(|w| self.blocks(w)) {
             let mut units = Units::default();
-            units.of(plot::unit_of(&self.lanes[row[0]].name));
+            units.of(self.unit(&self.lanes[row[0]].name));
             let mut drawn = row.iter().filter_map(|i| {
                 let name = &self.lanes[*i].name;
                 Some((*i, name, self.sigs.get(name)?))
@@ -577,7 +652,7 @@ impl Model {
                     .map(|(_, name, sig)| plot::Overlay {
                         label: name.clone(),
                         sig: sig.clone(),
-                        axis: units.of(plot::unit_of(name)),
+                        axis: units.of(self.unit(name)),
                     })
                     .collect(),
             });
@@ -648,9 +723,11 @@ impl Model {
                     Ok(d) => {
                         let inputs: Vec<String> = d.inputs().to_vec();
                         let loaded = c.source.load(&inputs);
-                        Some(
-                            d.compute(&|n| loaded.iter().find(|s| s.name == n)),
+                        d.compute(
+                            &|n| loaded.iter().find(|s| s.name == n),
+                            l.range(c.source.end()),
                         )
+                        .ok()
                     }
                     Err(_) => None,
                 },
@@ -779,6 +856,7 @@ impl Model {
                     color,
                     group: group.map(str::to_string),
                     expr: None,
+                    range: None,
                     panel: None,
                     window: self.active,
                     size: 1.0,
@@ -786,6 +864,48 @@ impl Model {
             }
         }
         self.sync_compare();
+    }
+
+    /// Choose lane `i`; `more`: together with the ones chosen before.
+    pub fn select(&mut self, i: usize, more: bool) {
+        let Some(name) = self.lanes.get(i).map(|l| l.name.clone()) else {
+            return;
+        };
+        if !more {
+            self.marked = vec![name];
+            self.selected = Some(i);
+            return;
+        }
+        if self.marked.is_empty()
+            && let Some(l) = self.selected.and_then(|s| self.lanes.get(s))
+        {
+            self.marked.push(l.name.clone());
+        }
+        if let Some(k) = self.marked.iter().position(|n| *n == name) {
+            self.marked.remove(k);
+            if self.selected == Some(i) {
+                self.selected = None;
+            }
+        } else {
+            self.marked.push(name);
+            self.selected = Some(i);
+        }
+    }
+
+    /// The lanes chosen together, two or more, that are still there.
+    pub fn chosen(&self) -> Vec<&str> {
+        let v: Vec<&str> = self
+            .marked
+            .iter()
+            .map(String::as_str)
+            .filter(|n| self.lanes.iter().any(|l| l.name == *n))
+            .collect();
+        if v.len() > 1 { v } else { Vec::new() }
+    }
+
+    pub fn is_marked(&self, i: usize) -> bool {
+        self.selected == Some(i)
+            || self.chosen().contains(&self.lanes[i].name.as_str())
     }
 
     pub fn remove(&mut self, i: usize) {
@@ -1077,13 +1197,14 @@ impl Model {
         let Some(sig) = self.sigs.get(&l.name) else {
             return String::new();
         };
-        lane_value(sig, t, self.style(i))
+        lane_value(sig, t, self.style(i), self.unit(&l.name))
     }
 
     /// The compared file's value of lane `i` at `t`.
     pub fn b_value_text(&self, i: usize, t: Zs) -> Option<String> {
         let sig = self.compare.as_ref()?.sigs.get(&self.lanes.get(i)?.name)?;
-        Some(lane_value(sig, t, self.style(i)))
+        let unit = self.unit(&self.lanes[i].name);
+        Some(lane_value(sig, t, self.style(i), unit))
     }
 
     /// The change of lane `i` nearest to `t`, if within `tol` zs.
@@ -1149,7 +1270,8 @@ impl Model {
         let mut missing = Vec::new();
         for l in &s.lanes {
             if let Some(text) = &l.expr {
-                if let Err(e) = self.add_expr(&l.name, text) {
+                let range = l.range.map(|_| l.range(self.end));
+                if let Err(e) = self.add_expr_in(&l.name, text, range) {
                     problems.push(format!("{}: {e}", l.name));
                     continue;
                 }
@@ -1212,14 +1334,15 @@ impl Model {
 
 /// `sig` at `t` as a lane in `style` shows it: analog values rounded, with
 /// their unit, on the drawn line between two samples.
-pub fn lane_value(sig: &Sig, t: Zs, style: Style) -> String {
+pub fn lane_value(sig: &Sig, t: Zs, style: Style, unit: &str) -> String {
     if style == Style::Analog
         && let Some(Val::Real(_)) = sig.at(t)
         && let Some(v) = plot::value_at(sig, t)
     {
-        return match plot::unit_of(&sig.name) {
+        return match unit {
             // "500 m" would read as metres
             "" => plot::short_num(v),
+            "%" | "dB" | "°" => format!("{} {unit}", plot::short_num(v)),
             unit => rsvsim_wave::xy::si(v, unit),
         };
     }
@@ -1448,6 +1571,7 @@ mod tests {
             color: 0,
             group: None,
             expr: None,
+            range: None,
             panel: None,
             window: 0,
             size: 1.0,
@@ -1576,6 +1700,7 @@ mod tests {
             color: 0,
             group: None,
             expr: Some("q +".into()),
+            range: None,
             panel: None,
             window: 0,
             size: 1.0,

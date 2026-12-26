@@ -229,9 +229,18 @@ pub fn segments(sig: &Sig, from: Zs, to: Zs) -> Vec<(Zs, Zs, Option<&Val>)> {
 /// `v1#branch` and `@m1[id]` in A. Empty for other names.
 pub fn unit_of(name: &str) -> &'static str {
     let n = name.trim().to_ascii_lowercase();
-    if n.starts_with("v(") {
+    // `v(a)`, but not a formula like `v(a)*i(b)`
+    let probe = |p: &str| {
+        let mut depth = 0i32;
+        n.starts_with(p)
+            && n.char_indices().all(|(i, c)| {
+                depth += i32::from(c == '(') - i32::from(c == ')');
+                depth > 0 || i == 0 || i + 1 == n.len()
+            })
+    };
+    if probe("v(") {
         "V"
-    } else if n.starts_with("i(")
+    } else if probe("i(")
         || n.ends_with("#branch")
         || (n.starts_with('@') && n.contains("[i"))
     {
@@ -1035,5 +1044,7 @@ mod tests {
         assert_eq!(unit_of("v(a)"), "V");
         assert_eq!(unit_of("v1#branch"), "A");
         assert_eq!(unit_of("valid"), "");
+        assert_eq!(unit_of("v(a)*i(b)"), "");
+        assert_eq!(unit_of("v(n(1))"), "V");
     }
 }

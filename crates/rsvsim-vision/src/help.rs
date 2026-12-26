@@ -116,13 +116,32 @@ pub const FILES: Section = Section {
     ],
 };
 
+pub const CALCULATOR: Section = Section {
+    title: "Calculator (View > Calculator)",
+    rows: &[
+        (
+            "Formula",
+            "v(a) - v(b), rms(v(out)), 20*log10(2), q[3:0], sel ? x : y; Enter calculates, ans is the last result",
+        ),
+        (
+            "Plot",
+            "Draws a formula as a new lane; right-click > Edit formula changes it",
+        ),
+        (
+            "Right-click a signal",
+            "Measure (average, RMS, frequency, rise time, ...), Send to Calculator",
+        ),
+        (
+            "Ctrl+click (⌘ on macOS)",
+            "Selects several signals; with two, right-click > Two signals: difference, product, delay, ...",
+        ),
+        ("Between cursors", "Measures only from cursor A to cursor B"),
+    ],
+};
+
 pub const ANALYSIS: Section = Section {
     title: "Analysis panel (View > Analysis)",
     rows: &[
-        (
-            "Derived signal",
-            "A lane computed from others: diff = a - b, low = q[3:0], sel ? x : y",
-        ),
         (
             "Search",
             "Jump to where a condition becomes true: q == 5 && valid",
