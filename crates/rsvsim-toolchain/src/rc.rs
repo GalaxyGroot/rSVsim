@@ -144,6 +144,11 @@ pub const KEYS: &[KeySpec] = &[
         help: "rsvsim-vision icon colour (default indigo)",
     },
     KeySpec {
+        key: "vision.names",
+        kind: Kind::Int,
+        help: "width of rsvsim-vision's name column (default 0: fits the names)",
+    },
+    KeySpec {
         key: "checked.cxx_version",
         kind: Kind::Str,
         help: "written by rsvsim setup",

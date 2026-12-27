@@ -1,6 +1,7 @@
 //! Settings (rsvsim vision ▸ Settings… on macOS, File ▸ Preferences…
 //! elsewhere): the colour theme and the icon colour. They are kept in
-//! `.rsvsimrc` under `[vision]` (`theme`, `icon`), the file rsvsim reads, so
+//! `.rsvsimrc` under `[vision]` (`theme`, `icon`, and `names`, the width of
+//! the name column, set by dragging its edge), the file rsvsim reads, so
 //! `rsvsim config show` lists them too.
 
 use std::path::PathBuf;
@@ -8,13 +9,15 @@ use std::path::PathBuf;
 use eframe::egui::{self, RichText};
 use rsvsim_toolchain::rc::{self, Config, LoadContext, Value};
 
-use crate::{icon::IconColor, theme::Theme, theme::p};
+use crate::{icon::IconColor, theme::Theme, theme::p, window::Divider};
 
 /// What Settings holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Prefs {
     pub theme: Theme,
     pub icon: IconColor,
+    /// The width of the name column in points; none: what the names need.
+    pub names: Option<u16>,
 }
 
 impl Default for Prefs {
@@ -22,6 +25,7 @@ impl Default for Prefs {
         Prefs {
             theme: Theme::Light,
             icon: IconColor::Indigo,
+            names: None,
         }
     }
 }
@@ -39,6 +43,11 @@ impl Prefs {
                 .get_str("vision.icon")
                 .and_then(IconColor::parse)
                 .unwrap_or(d.icon),
+            names: match cfg.get("vision.names") {
+                Some(Value::Int(w)) => u16::try_from(*w).ok(),
+                _ => None,
+            }
+            .filter(|w| *w > 0),
         }
     }
 
@@ -86,6 +95,32 @@ impl Settings {
             note,
             previews: Vec::new(),
         }
+    }
+
+    /// The edge of the name column was dragged. The width is saved when the
+    /// button is let go; only that key, `--theme` may have changed another.
+    pub fn names_moved(&mut self, d: Divider) {
+        match d {
+            Divider::Width(w) => {
+                self.prefs.names = Some(w.round() as u16);
+                return;
+            }
+            Divider::Fit => self.prefs.names = None,
+            Divider::Done => {}
+        }
+        // tests leave the user's file alone
+        if cfg!(test) {
+            return;
+        }
+        let env = rc::process_env;
+        let ctx = LoadContext::from_process(&env);
+        let width = Value::Int(self.prefs.names.unwrap_or(0).into());
+        self.note = rc::write_target(&ctx)
+            .and_then(|path| {
+                rc::update_file(&path, &[("vision.names", width)])?;
+                Ok(format!("saved in {}", path.display()))
+            })
+            .map_err(|e| e.to_string());
     }
 
     /// Apply the theme for this frame (System follows the OS).
@@ -215,6 +250,7 @@ mod tests {
             &[
                 ("vision.theme", Value::Str("classic".into())),
                 ("vision.icon", Value::Str("teal".into())),
+                ("vision.names", Value::Int(140)),
             ],
         )
         .unwrap();
@@ -230,7 +266,8 @@ mod tests {
             Prefs::from_config(&cfg),
             Prefs {
                 theme: Theme::Classic,
-                icon: IconColor::Teal
+                icon: IconColor::Teal,
+                names: Some(140),
             }
         );
     }

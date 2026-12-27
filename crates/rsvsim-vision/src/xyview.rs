@@ -17,8 +17,7 @@ use rsvsim_wave::{
     xy::{self, Series, XyPlot, nice_ticks, si},
 };
 
-const NAME_W: f32 = 230.0;
-const AXIS_H: f32 = 30.0;
+const AXIS_H: f32 = 40.0;
 const MAX_WINDOWS: usize = crate::model::Model::MAX_WINDOWS;
 const MIN_PANEL_H: f32 = 50.0;
 /// The values of another axis, right of a panel.
@@ -953,6 +952,27 @@ impl XyApp {
                 .collect()
         }
     }
+    /// The width of the name column in a window `width` wide: as dragged,
+    /// else what the names and values of its panels need.
+    fn name_width(&self, panels: &[usize], width: f32) -> f32 {
+        let least = crate::window::MIN_NAMES;
+        if let Some(w) = self.settings.prefs.names {
+            return f32::from(w).min(width * 0.6).max(least);
+        }
+        let mut need: f32 = 0.0;
+        for i in panels {
+            let s = &self.panels[*i].series;
+            if self.panels[*i].parts.len() == 1 {
+                need = need.max(s.name.chars().count() as f32 * 7.3);
+            }
+            // `label: ` and a value like -535.6 mV
+            for c in &s.curves {
+                let l = c.label.as_ref().map_or(0, |l| l.chars().count() + 2);
+                need = need.max((l + 10) as f32 * 6.1);
+            }
+        }
+        (need + 16.0).min(width * 0.3).min(300.0).max(least)
+    }
 
     /// One window of panels; adds what it drew to `drawn`.
     fn window(
@@ -969,11 +989,13 @@ impl XyApp {
         );
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, CornerRadius::ZERO, p().bg);
-        let name_w = NAME_W.min(rect.width() * 0.35);
-        let plot_l = rect.left() + name_w;
         let mine: Vec<usize> = (0..self.panels.len())
             .filter(|i| self.panels[*i].window == window)
             .collect();
+        // names, then the values of the y axis
+        let names = self.name_width(&mine, rect.width());
+        let name_w = names + AXIS_W;
+        let plot_l = rect.left() + name_w;
         // room for the other axes of merged panels, or the close button
         let axes = mine.iter().map(|i| self.panels[*i].axes().1.len()).max();
         let margin = match axes.unwrap_or(1) {
@@ -1254,8 +1276,9 @@ impl XyApp {
             // name column: name, unit, values at A
             let nr = Rect::from_min_size(
                 Pos2::new(rect.left(), top),
-                Vec2::new((name_w - 60.0).max(40.0), ph),
+                Vec2::new(names, ph),
             );
+            let painter = painter.with_clip_rect(nr.intersect(rect));
             painter.text(
                 Pos2::new(rect.left() + 8.0, top + 16.0),
                 Align2::LEFT_CENTER,
@@ -1390,6 +1413,10 @@ impl XyApp {
                 edge = Some((k, e));
             }
         }
+        let id = ui.id().with(("names", window));
+        if let Some(d) = crate::window::divider(ui, id, rect, names) {
+            self.settings.names_moved(d);
+        }
         match edge {
             Some((k, crate::window::Edge::Moved(d))) => {
                 let side = |k: usize| {
@@ -1464,8 +1491,8 @@ impl XyApp {
             }
         }
         painter.text(
-            Pos2::new(rect.left() + 8.0, base + 6.0),
-            Align2::LEFT_TOP,
+            Pos2::new(plot_l + plot_w / 2.0, base + 20.0),
+            Align2::CENTER_TOP,
             &self.plot.x_name,
             FontId::monospace(11.0),
             p().dim,

@@ -93,6 +93,14 @@ pub const LANES: Section = Section {
             "Change its height (double-click or Shift + F: equal heights again)",
         ),
         (
+            "Drag the line right of the names",
+            "Change the width of the name column; double-click fits it to the names",
+        ),
+        (
+            "Overview (right end of the toolbar)",
+            "The selected signal over the whole run: drag an edge of the frame to choose the visible part, or the frame to move it; double-click shows everything",
+        ),
+        (
             "+ Window",
             "Another window with the same time axis; new signals go to the framed one, its cross closes it",
         ),

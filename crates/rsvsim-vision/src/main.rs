@@ -16,6 +16,7 @@ mod live;
 mod liveview;
 mod model;
 mod native_menu;
+mod overview;
 mod settings;
 mod theme;
 mod window;

@@ -378,6 +378,52 @@ pub fn edge(
     Some(Edge::Moved(pos.y - y))
 }
 
+/// The narrowest name column.
+pub const MIN_NAMES: f32 = 70.0;
+
+/// What the mouse does with the line between the names and the plot.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Divider {
+    /// Dragged: the names get this wide.
+    Width(f32),
+    /// Let go after a drag.
+    Done,
+    /// Double-clicked: as wide as the names need.
+    Fit,
+}
+
+/// The line right of the names (`width` wide) in `area`, which can be
+/// dragged.
+pub fn divider(
+    ui: &egui::Ui,
+    id: egui::Id,
+    area: egui::Rect,
+    width: f32,
+) -> Option<Divider> {
+    let x = area.left() + width;
+    let strip = egui::Rect::from_x_y_ranges(x - 4.0..=x + 4.0, area.y_range());
+    let resp = ui
+        .interact(strip, id, egui::Sense::click_and_drag())
+        .on_hover_and_drag_cursor(egui::CursorIcon::ResizeHorizontal);
+    let p = crate::theme::p();
+    let line = if resp.hovered() || resp.dragged() {
+        egui::Stroke::new(2.0_f32, p.cursor_b)
+    } else {
+        egui::Stroke::new(1.0_f32, p.grid)
+    };
+    ui.painter()
+        .with_clip_rect(area)
+        .vline(x, area.y_range(), line);
+    if resp.double_clicked() {
+        return Some(Divider::Fit);
+    }
+    if resp.drag_stopped() {
+        return Some(Divider::Done);
+    }
+    let pos = resp.interact_pointer_pos().filter(|_| resp.dragged())?;
+    Some(Divider::Width((pos.x - area.left()).max(MIN_NAMES)))
+}
+
 /// Move the edge between two rows of heights `a` and `b` by `d`: their new
 /// relative sizes, with the same sum. Neither gets lower than `min`.
 pub fn resize(

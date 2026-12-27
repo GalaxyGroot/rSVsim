@@ -211,6 +211,10 @@ they are at the top of the window. Help and About open as windows of their own; 
 - analog signals share the window's height, each with a value axis. Drag a signal's name onto
   another to merge them: curves of the same unit share an axis, another unit gets its own.
   "Merge" and "Split" in the toolbar do it for all. Digital signals keep rows of their own;
+- drag the line right of the names to change the width of their column; double-click it to fit the names.
+  The width is remembered (`vision.names` in `.rsvsimrc`);
+- the overview at the right end of the toolbar shows the selected signal over the whole run: drag an edge of its
+  frame to choose the visible part, or the frame to move it; double-click shows everything;
 - drag the edge between two rows to change their height; double-click it, or `Shift+F` ("Fit vertical"), for equal heights;
 - "+ Window" adds a window (up to 16), or drag a name to the right edge. Windows have equal
   size, in two columns, and show the same time range; drag names between them; the cross closes one;

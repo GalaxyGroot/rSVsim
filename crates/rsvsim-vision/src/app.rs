@@ -3,7 +3,10 @@
 //! Analysis panel (P8c): search, glitches, compare with a
 //! second file, log markers.
 
-use std::{collections::HashSet, path::PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+};
 
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Key, PointerButton, Pos2,
@@ -32,8 +35,9 @@ fn level_color(l: Level) -> Color32 {
     }
 }
 
-const NAME_W: f32 = 230.0;
 const RULER_H: f32 = 26.0;
+/// The time axis below analog panels: numbers and `time (us)`.
+const TIME_AXIS_H: f32 = 38.0;
 const ROW_H: f32 = 26.0;
 /// Analog panels share the height the other rows leave, but are at least
 /// this high (then the window scrolls).
@@ -188,6 +192,10 @@ pub struct App {
     menu_at: Option<(Zs, Option<usize>)>,
     /// A signal being dragged from the tree or a lane's name.
     drag: Option<Dragged>,
+    /// The widest value each signal showed in the name column (characters):
+    /// the column does not jump while a cursor moves.
+    value_chars: HashMap<String, usize>,
+    overview: crate::overview::Overview,
     /// For the window itself, sent with the next frame (title, close).
     to_window: Vec<egui::ViewportCommand>,
 }
@@ -277,7 +285,7 @@ fn color(i: usize) -> Color32 {
 
 /// The colour of an analog lane: the Classic theme draws every digital lane
 /// green, but curves in one panel must differ.
-fn curve_color(i: usize) -> Color32 {
+pub(crate) fn curve_color(i: usize) -> Color32 {
     let p = p();
     if p.lanes[0] == p.lanes[1] {
         p.curves[i % p.curves.len()]
@@ -294,6 +302,15 @@ fn clip_start(text: &str, n: usize) -> String {
     }
     let tail: String = text.chars().skip(len + 1 - n.max(1)).collect();
     format!("…{tail}")
+}
+
+/// At most `n` characters of a value; the rest is `…`.
+fn clip_end(text: String, n: usize) -> String {
+    if text.chars().count() <= n {
+        return text;
+    }
+    let head: String = text.chars().take(n.saturating_sub(1)).collect();
+    format!("{head}…")
 }
 
 impl App {
@@ -360,6 +377,8 @@ impl App {
             drag_zoom: None,
             menu_at: None,
             drag: None,
+            value_chars: HashMap::new(),
+            overview: Default::default(),
             to_window: Vec::new(),
         }
     }
@@ -1394,6 +1413,17 @@ impl App {
                     "Math and measurements on signals: v(a) - v(b), rms, \
                      rise time, frequency",
                 );
+            // the rest of the row, at the right
+            let room = ui.available_rect_before_wrap();
+            let w = (room.width() - 8.0).min(crate::overview::MAX_W);
+            if w >= crate::overview::MIN_W && !self.m.lanes.is_empty() {
+                let right = room.right() - 4.0;
+                let r = Rect::from_x_y_ranges(
+                    right - w..=right,
+                    ui.min_rect().y_range(),
+                );
+                self.overview.show(ui, r, &mut self.m);
+            }
         });
     }
 
@@ -1897,9 +1927,17 @@ impl App {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, CornerRadius::ZERO, p().bg);
         let rows = self.rows(window);
-        let heights = self.heights(&rows, rect.height() - RULER_H);
+        // time is below analog panels, and above rows of only logic
         let analog = rows.iter().any(|r| self.is_panel(r));
-        let name_w = NAME_W.min(rect.width() * 0.3);
+        let (ruler, area) = if analog {
+            let (a, b) =
+                rect.split_top_bottom_at_y(rect.bottom() - TIME_AXIS_H);
+            (b, a)
+        } else {
+            rect.split_top_bottom_at_y(rect.top() + RULER_H)
+        };
+        let heights = self.heights(&rows, area.height());
+        let name_w = self.name_width(&rows, rect.width());
         // digital lanes start at the names, unless a panel needs its values
         let wave_x0 = rect.left() + name_w + if analog { AXIS_W } else { 0.0 };
         // more units in a panel than one: their axes go to the right
@@ -1933,7 +1971,7 @@ impl App {
         // input: zoom (ctrl/cmd + wheel, pinch), pan (drag, horizontal wheel),
         // scroll lanes (vertical wheel), cursors (left/right click)
         let total_h: f32 = heights.iter().sum();
-        let max_scroll = (total_h - (rect.height() - RULER_H)).max(0.0);
+        let max_scroll = (total_h - area.height()).max(0.0);
         if let Some(pos) = resp.hover_pos() {
             let (zoom, scroll, modifiers) = ui.input(|i| {
                 (i.zoom_delta(), i.smooth_scroll_delta, i.modifiers)
@@ -1995,12 +2033,28 @@ impl App {
             (wave_w / 110.0).max((wave_w / 60.0).min(5.0)).max(2.0) as u128,
         );
         let (unit, size) = axis_unit(step);
-        let ruler =
-            Rect::from_min_size(rect.min, Vec2::new(rect.width(), RULER_H));
         painter.rect_filled(ruler, CornerRadius::ZERO, p().ruler);
+        let (title, align, numbers_y) = if analog {
+            painter.hline(
+                wave_x0..=wave_x0 + wave_w,
+                ruler.top(),
+                Stroke::new(1.0_f32, p().dim),
+            );
+            (
+                Pos2::new(wave_x0 + wave_w / 2.0, ruler.bottom() - 9.0),
+                Align2::CENTER_CENTER,
+                ruler.top() + 13.0,
+            )
+        } else {
+            (
+                Pos2::new(rect.left() + 8.0, ruler.center().y),
+                Align2::LEFT_CENTER,
+                ruler.center().y,
+            )
+        };
         painter.text(
-            Pos2::new(rect.left() + 8.0, ruler.center().y),
-            Align2::LEFT_CENTER,
+            title,
+            align,
             format!("time ({unit})"),
             FontId::monospace(12.0),
             p().dim,
@@ -2009,16 +2063,23 @@ impl App {
         while t <= to {
             let x = view.t_to_x(t as f64, wave_x0, wave_w);
             painter.line_segment(
-                [Pos2::new(x, ruler.bottom()), Pos2::new(x, rect.bottom())],
+                [Pos2::new(x, area.top()), Pos2::new(x, area.bottom())],
                 Stroke::new(1.0_f32, p().grid),
             );
+            if analog {
+                painter.vline(
+                    x,
+                    ruler.top()..=ruler.top() + 5.0,
+                    Stroke::new(1.0_f32, p().dim),
+                );
+            }
             let label = if t.is_multiple_of(size) {
                 (t / size).to_string()
             } else {
                 format!("{:.3}", t as f64 / size as f64)
             };
             painter.text(
-                Pos2::new(x, ruler.center().y),
+                Pos2::new(x, numbers_y),
                 Align2::CENTER_CENTER,
                 label,
                 FontId::monospace(11.0),
@@ -2043,21 +2104,27 @@ impl App {
             let c = level_color(k.level);
             if k.level >= Level::Error {
                 painter.line_segment(
-                    [Pos2::new(x, ruler.bottom()), Pos2::new(x, rect.bottom())],
+                    [Pos2::new(x, area.top()), Pos2::new(x, area.bottom())],
                     Stroke::new(1.0_f32, c.gamma_multiply(0.45)),
                 );
             }
+            // points at the waves
+            let (tip, base) = if analog {
+                (ruler.top(), ruler.top() + 9.0)
+            } else {
+                (ruler.bottom(), ruler.bottom() - 9.0)
+            };
             painter.add(Shape::convex_polygon(
                 vec![
-                    Pos2::new(x - 5.0, ruler.bottom() - 9.0),
-                    Pos2::new(x + 5.0, ruler.bottom() - 9.0),
-                    Pos2::new(x, ruler.bottom()),
+                    Pos2::new(x - 5.0, base),
+                    Pos2::new(x + 5.0, base),
+                    Pos2::new(x, tip),
                 ],
                 c,
                 Stroke::NONE,
             ));
             if let Some(h) = hover
-                && h.y <= ruler.bottom()
+                && ruler.y_range().contains(h.y)
                 && (h.x - x).abs() <= 6.0
             {
                 let line = format!("{}  {}", time_text(k.time), k.text);
@@ -2069,12 +2136,9 @@ impl App {
         }
 
         // rows
-        let clip = Rect::from_min_max(
-            Pos2::new(rect.left(), ruler.bottom()),
-            rect.max,
-        );
+        let clip = area;
         let painter = painter.with_clip_rect(clip);
-        let mut y = ruler.bottom() - scroll;
+        let mut y = area.top() - scroll;
         let first_drawn = drawn.len();
         for (row, h) in rows.iter().zip(&heights) {
             let h = *h;
@@ -2230,7 +2294,7 @@ impl App {
         }
         // edges to drag, on top of the rows
         let mut edges: Vec<(usize, crate::window::Edge)> = Vec::new();
-        let mut y = ruler.bottom() - scroll;
+        let mut y = area.top() - scroll;
         let filled = self.filled(&rows);
         for (k, (row, h)) in rows.iter().zip(&heights).enumerate() {
             y += h;
@@ -2248,6 +2312,10 @@ impl App {
             if let Some(e) = crate::window::edge(ui, id, r, clip) {
                 edges.push((k, e));
             }
+        }
+        let id = ui.id().with(("names", window));
+        if let Some(d) = crate::window::divider(ui, id, area, name_w) {
+            self.settings.names_moved(d);
         }
         for (k, e) in edges {
             match e {
@@ -2333,6 +2401,8 @@ impl App {
             self.menu_at = click(&self.m, pos).map(|t| (t, lane));
         }
         resp.context_menu(|ui| self.wave_menu(ui));
+        // not through `time (us)`
+        let line_end = if analog { area.bottom() } else { rect.bottom() };
         for (cur, c, tag) in [
             (self.m.cursor_a, p().cursor_a, "A"),
             (self.m.cursor_b, p().cursor_b, "B"),
@@ -2342,7 +2412,7 @@ impl App {
                 if x >= wave_x0 && x <= wave_x0 + wave_w {
                     let p = ui.painter_at(rect);
                     p.line_segment(
-                        [Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())],
+                        [Pos2::new(x, rect.top()), Pos2::new(x, line_end)],
                         Stroke::new(1.5_f32, c),
                     );
                     p.text(
@@ -2356,10 +2426,8 @@ impl App {
             }
         }
         if let Some((x0, x1, t0, t1)) = zoom_band {
-            let band = Rect::from_x_y_ranges(
-                x0.min(x1)..=x0.max(x1),
-                ruler.top()..=rect.bottom(),
-            );
+            let band =
+                Rect::from_x_y_ranges(x0.min(x1)..=x0.max(x1), rect.y_range());
             let p = ui.painter_at(rect);
             let c = crate::theme::p().selected;
             p.rect_filled(band, CornerRadius::ZERO, c.gamma_multiply(0.35));
@@ -2370,7 +2438,7 @@ impl App {
                 );
             }
             p.text(
-                Pos2::new(band.center().x, ruler.bottom() + 4.0),
+                Pos2::new(band.center().x, area.top() + 4.0),
                 Align2::CENTER_TOP,
                 format!("zoom to {}", time_text((t1 - t0).abs() as Zs)),
                 FontId::proportional(12.0),
@@ -2383,7 +2451,7 @@ impl App {
                 let p = ui.painter_at(rect);
                 let c = crate::theme::p().now;
                 p.line_segment(
-                    [Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())],
+                    [Pos2::new(x, rect.top()), Pos2::new(x, line_end)],
                     Stroke::new(1.0_f32, c.gamma_multiply(0.7)),
                 );
                 p.text(
@@ -2405,6 +2473,54 @@ impl App {
         }
     }
 
+    /// How wide lane `i` wants the name column: its name and its value.
+    fn name_need(&self, i: usize) -> f32 {
+        let name = &self.m.lanes[i].name;
+        let label = name.strip_prefix("TOP.").unwrap_or(name);
+        let value = self.value_chars.get(name).copied().unwrap_or(0);
+        label.chars().count() as f32 * 7.3 + value as f32 * 6.7 + 30.0
+    }
+
+    /// The width of the name column in a window `width` wide: as dragged,
+    /// else what the names and values need.
+    fn name_width(&mut self, rows: &[Row], width: f32) -> f32 {
+        let at = self.m.cursor_a.unwrap_or(self.m.view.from.max(0.0) as Zs);
+        let mut need: f32 = 0.0;
+        for r in rows {
+            let lanes = match r {
+                Row::Lanes(l) => l.as_slice(),
+                Row::B(i) => std::slice::from_ref(i),
+                Row::Group(_) => continue,
+            };
+            for i in lanes {
+                // room for a value like -535.6 mV
+                let least = if self.m.style(*i) == Style::Analog {
+                    9
+                } else {
+                    1
+                };
+                let mut n =
+                    self.m.value_text(*i, at).chars().count().max(least);
+                if let Some(b) = self.m.b_value_text(*i, at) {
+                    n = n.max(b.chars().count());
+                }
+                let name = &self.m.lanes[*i].name;
+                match self.value_chars.get_mut(name) {
+                    Some(old) => *old = n.max(*old),
+                    None => {
+                        self.value_chars.insert(name.clone(), n);
+                    }
+                }
+                need = need.max(self.name_need(*i));
+            }
+        }
+        let least = crate::window::MIN_NAMES;
+        match self.settings.prefs.names {
+            Some(w) => f32::from(w).min(width * 0.6).max(least),
+            None => need.min(width * 0.35).min(360.0).max(least),
+        }
+    }
+
     /// The name column of a row: every lane's name, its value at cursor A
     /// and its menu. A name can be dragged.
     fn lane_names(
@@ -2415,11 +2531,15 @@ impl App {
         r: Rect,
         clip: Rect,
     ) {
+        let clip = clip.intersect(r);
+        let painter = &painter.with_clip_rect(clip);
+        // in a narrow column the values go below the names
+        let two_lines = lanes.iter().any(|i| {
+            self.m.style(*i) == Style::Analog && self.name_need(*i) > r.width()
+        });
         for (k, i) in lanes.iter().enumerate() {
             let i = *i;
             let analog = self.m.style(i) == Style::Analog;
-            // in a narrow window the value goes below the name
-            let two_lines = analog && r.width() < NAME_W;
             let area = if lanes.len() == 1 {
                 r
             } else {
@@ -2443,8 +2563,13 @@ impl App {
             } else {
                 color(lane.color)
             };
-            let value = self.m.cursor_a.map(|a| self.m.value_text(i, a));
             let mut room = r.width() - 14.0;
+            // a long value leaves room for some of the name
+            let most = if two_lines { room } else { room - 40.0 } / 6.7;
+            let value = self
+                .m
+                .cursor_a
+                .map(|a| clip_end(self.m.value_text(i, a), most as usize));
             if let Some(v) = value.as_ref().filter(|_| !two_lines) {
                 room -= v.chars().count() as f32 * 6.7 + 6.0;
             }
@@ -2452,7 +2577,7 @@ impl App {
             painter.text(
                 Pos2::new(r.left() + 8.0, y),
                 Align2::LEFT_CENTER,
-                clip_start(label, ((room / 7.3) as usize).clamp(8, 26)),
+                clip_start(label, ((room / 7.3) as usize).max(3)),
                 FontId::monospace(12.0),
                 c,
             );
@@ -3027,7 +3152,7 @@ fn freq_text(hz: f64) -> String {
 }
 
 /// At most four points per pixel column (first, min, max, last).
-fn thin(pts: Vec<Pos2>) -> Vec<Pos2> {
+pub(crate) fn thin(pts: Vec<Pos2>) -> Vec<Pos2> {
     if pts.len() < 4000 {
         return pts;
     }
@@ -3618,6 +3743,125 @@ mod tests {
         assert_eq!(a.m.view, full);
     }
 
+    /// The pointer goes from one place to another with the button down, in
+    /// the main window with its toolbar (drawn at the top, 1000 wide).
+    fn drive_toolbar(a: &mut App, batches: Vec<Vec<Event>>) -> Rect {
+        let ctx = egui::Context::default();
+        let mut bar = Rect::NOTHING;
+        for (n, events) in batches.into_iter().enumerate() {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    Pos2::ZERO,
+                    Vec2::new(1400.0, 500.0),
+                )),
+                time: Some(n as f64 * 0.5),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    bar = ui.max_rect();
+                    a.toolbar(ui);
+                });
+            });
+        }
+        bar
+    }
+
+    #[test]
+    fn the_overview_chooses_the_visible_part() {
+        let mut a = app();
+        let bar = drive_toolbar(&mut a, vec![vec![]]);
+        let w = crate::overview::MAX_W;
+        let left = bar.right() - 4.0 - w;
+        let at = |f: f32| Pos2::new(left + w * f, bar.top() + 8.0);
+        let full = a.m.view;
+        let part = |a: &App| {
+            let v = a.m.view;
+            (v.from / full.to, v.to / full.to)
+        };
+        let near = |(a, b): (f64, f64), (c, d): (f64, f64)| {
+            (a - c).abs() < 0.02 && (b - d).abs() < 0.02
+        };
+        let go = |a: &mut App, x: f32, y: f32| {
+            let mut b = drag_from(at(x), at(y));
+            b.insert(1, vec![]);
+            drive_toolbar(a, b);
+        };
+        // the left edge, the right edge, then the frame itself
+        go(&mut a, 0.0, 0.5);
+        assert!(near(part(&a), (0.5, 1.0)), "{:?}", part(&a));
+        go(&mut a, 1.0, 0.75);
+        assert!(near(part(&a), (0.5, 0.75)), "{:?}", part(&a));
+        go(&mut a, 0.6, 0.2);
+        assert!(near(part(&a), (0.1, 0.35)), "{:?}", part(&a));
+        // it stops at the ends, and an edge does not pass the other
+        go(&mut a, 0.2, 1.0);
+        assert!(near(part(&a), (0.75, 1.0)), "{:?}", part(&a));
+        go(&mut a, 1.0, 0.1);
+        assert!(near(part(&a), (0.75, 0.75)), "{:?}", part(&a));
+        assert!(a.m.view.to > a.m.view.from);
+        // a click beside the frame brings it there
+        a.m.view.show(0.0, full.to * 0.2, a.m.end);
+        go(&mut a, 0.6, 0.6);
+        assert!(near(part(&a), (0.5, 0.7)), "{:?}", part(&a));
+    }
+
+    #[test]
+    fn the_name_column_fits_and_can_be_dragged() {
+        let mut a = analog_app(&["v(a)", "v(b)"]);
+        let width = |a: &mut App| {
+            let rows = a.rows(0);
+            a.name_width(&rows, 984.0)
+        };
+        let fit = width(&mut a);
+        // the name and a value like -535.6 mV, not much more
+        assert!((110.0..135.0).contains(&fit), "{fit}");
+        let line = |w: f32| Pos2::new(8.0 + w, 100.0);
+        drive(&mut a, Modifiers::NONE, drag_from(line(fit), line(200.0)));
+        assert!((width(&mut a) - 200.0).abs() < 1.0);
+        assert_eq!(a.m.view, a.m.fit());
+        drive(&mut a, Modifiers::NONE, drag_from(line(200.0), line(5.0)));
+        assert_eq!(width(&mut a), crate::window::MIN_NAMES);
+        a.settings.names_moved(crate::window::Divider::Fit);
+        assert_eq!(width(&mut a), fit);
+        // a long name does not take the plot's place
+        a.m.lanes[0].name = "x".repeat(200);
+        assert!(width(&mut a) <= 984.0 * 0.35);
+    }
+
+    #[test]
+    fn time_is_below_analog_panels_and_above_logic() {
+        let axis = |mut a: App| {
+            let ctx = egui::Context::default();
+            let out = ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        Pos2::ZERO,
+                        Vec2::new(1000.0, 500.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| a.waves(ui));
+                },
+            );
+            out.shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t)
+                        if t.galley.text().starts_with("time (") =>
+                    {
+                        Some(t.pos.y)
+                    }
+                    _ => None,
+                })
+                .expect("a time axis")
+        };
+        assert!(axis(analog_app(&["v(a)", "bit"])) > 460.0);
+        assert!(axis(analog_app(&["bit"])) < 34.0);
+    }
+
     fn click(
         button: PointerButton,
         mods: Modifiers,
@@ -3766,10 +4010,10 @@ mod tests {
 
     #[test]
     fn dragging_a_name_merges_moves_and_opens_a_window() {
-        // rows at y = 34..492: three panels, about 152 high
+        // rows at y = 8..454: three panels, about 149 high
         let mut a = analog_app(&["v(a)", "v(b)", "v(c)"]);
-        let name = |row: f32| Pos2::new(60.0, 34.0 + 152.0 * row + 13.0);
-        let wave = |row: f32| Pos2::new(500.0, 34.0 + 152.0 * (row + 0.5));
+        let name = |row: f32| Pos2::new(60.0, 8.0 + 149.0 * row + 13.0);
+        let wave = |row: f32| Pos2::new(500.0, 8.0 + 149.0 * (row + 0.5));
         let go = |a: &mut App, from, to| {
             drive(a, Modifiers::NONE, drag_from(from, to));
             assert!(a.drag.is_none());
@@ -3781,12 +4025,12 @@ mod tests {
         assert_eq!(a.m.view, crate::model::View::fit(a.m.end));
         assert_eq!(a.m.cursor_a, None);
         // v(c), the second name of the first panel, to the right edge
-        go(&mut a, Pos2::new(60.0, 65.0), Pos2::new(960.0, 200.0));
+        go(&mut a, Pos2::new(60.0, 39.0), Pos2::new(960.0, 200.0));
         assert_eq!(a.m.windows, 2);
         assert_eq!(shown(&a, 0), [["v(a)"], ["v(b)"]]);
         assert_eq!(shown(&a, 1), [["v(c)"]]);
         // and back, below everything
-        go(&mut a, Pos2::new(560.0, 47.0), Pos2::new(300.0, 485.0));
+        go(&mut a, Pos2::new(560.0, 21.0), Pos2::new(300.0, 485.0));
         assert_eq!(shown(&a, 0), [["v(a)"], ["v(b)"], ["v(c)"]]);
         assert!(shown(&a, 1).is_empty() && a.m.windows == 2);
         // let go outside the waves: nothing happens
@@ -3808,20 +4052,20 @@ mod tests {
             a.m.selected.map(|i| a.m.lanes[i].name.clone())
         };
         assert_eq!(at(60.0).as_deref(), Some("v(c)"));
-        assert_eq!(at(480.0).as_deref(), Some("v(a)"));
+        assert_eq!(at(440.0).as_deref(), Some("v(a)"));
     }
 
     #[test]
     fn dragging_an_edge_resizes_the_panels() {
-        // 458 high below the ruler: the edge is at 34 + 229
+        // 446 high above the time axis
         let mut a = analog_app(&["v(a)", "v(b)", "bit"]);
-        let h = |a: &App| a.heights(&a.rows(0), 458.0);
-        assert_eq!(h(&a), [216.0, 216.0, ROW_H]);
-        let edge = |y: f32| Pos2::new(500.0, 34.0 + y);
-        drive(&mut a, Modifiers::NONE, drag_from(edge(216.0), edge(316.0)));
+        let h = |a: &App| a.heights(&a.rows(0), 484.0 - TIME_AXIS_H);
+        assert_eq!(h(&a), [210.0, 210.0, ROW_H]);
+        let edge = |y: f32| Pos2::new(500.0, 8.0 + y);
+        drive(&mut a, Modifiers::NONE, drag_from(edge(210.0), edge(310.0)));
         let got = h(&a);
-        assert!((got[0] - 316.0).abs() < 1.0, "{got:?}");
-        assert!((got[1] - 116.0).abs() < 1.0, "{got:?}");
+        assert!((got[0] - 310.0).abs() < 1.0, "{got:?}");
+        assert!((got[1] - 110.0).abs() < 1.0, "{got:?}");
         assert_eq!(a.m.view, a.m.fit());
         // the digital lane below the last panel grows upwards
         let from = got[0] + got[1];
@@ -3830,7 +4074,7 @@ mod tests {
             Modifiers::NONE,
             drag_from(edge(from), edge(from - 20.0)),
         );
-        assert!((h(&a)[0] - 316.0).abs() < 1.0, "{:?}", h(&a));
+        assert!((h(&a)[0] - 310.0).abs() < 1.0, "{:?}", h(&a));
         assert!((h(&a)[2] - 46.0).abs() < 1.0, "{:?}", h(&a));
         // far past the end: both panels stay visible
         let at = h(&a)[0];
@@ -3854,7 +4098,7 @@ mod tests {
         a.m.view.zoom(0.5, 0.0, a.m.end);
         let zoomed = a.m.view;
         press(&mut a, Modifiers::SHIFT);
-        assert_eq!(h(&a), [216.0, 216.0, ROW_H]);
+        assert_eq!(h(&a), [210.0, 210.0, ROW_H]);
         assert_eq!(a.m.view, zoomed);
         press(&mut a, Modifiers::NONE);
         assert_eq!(a.m.view, a.m.fit());
@@ -3864,7 +4108,7 @@ mod tests {
     fn command_click_selects_several_and_the_calculator_draws() {
         let mut a = analog_app(&["v(a)", "v(b)", "v(c)"]);
         let name = |a: &mut App, row: f32, m: Modifiers| {
-            let at = Pos2::new(60.0, 34.0 + 152.0 * row + 13.0);
+            let at = Pos2::new(60.0, 8.0 + 152.0 * row + 13.0);
             let ev = |pressed| Event::PointerButton {
                 pos: at,
                 button: PointerButton::Primary,
@@ -3959,19 +4203,19 @@ mod tests {
     #[test]
     fn the_right_click_menu_measures_and_combines() {
         let mut a = analog_app(&["v(a)", "v(b)"]);
-        pick(&mut a, 47.0, &["Send to Calculator"]);
+        pick(&mut a, 21.0, &["Send to Calculator"]);
         assert!(a.calc.show);
         assert_eq!(a.calc.text, "v(a)");
-        pick(&mut a, 47.0, &["Measure", "Peak to peak"]);
+        pick(&mut a, 21.0, &["Measure", "Peak to peak"]);
         assert_eq!(a.calc.text, "pp(v(a))");
         a.m.select(1, false);
         a.m.select(0, true);
-        pick(&mut a, 47.0, &["Two signals", "v(b) - v(a)"]);
+        pick(&mut a, 21.0, &["Two signals", "v(b) - v(a)"]);
         assert_eq!(a.m.lanes[2].expr.as_deref(), Some("v(b) - v(a)"));
         assert_eq!(a.m.value_text(2, 0), "1 V");
         a.m.remove(1);
         a.m.remove(0);
-        pick(&mut a, 47.0, &["Edit formula"]);
+        pick(&mut a, 21.0, &["Edit formula"]);
         assert_eq!(a.calc.text, "v(b) - v(a)");
         // Plot again changes the lane instead of adding one
         a.calc.plot(&mut a.m, "", "v(b) - v(a)");

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.8
+
+- `rsvsim-vision`: drag the line between the names and the plot to change the width of the name
+  column (remembered; double-click fits the names). It starts only as wide as names and values need.
+- `rsvsim-vision`: the time axis is below analog panels; windows with only logic keep it on top.
+- `rsvsim-vision`: an overview in the toolbar shows the whole run; drag its frame or the frame's
+  edges to choose the visible part.
+
 ## 0.1.7
 
 - `rsvsim spice --backend docker` runs the ngspice in the Docker image `docker.image`; to always
