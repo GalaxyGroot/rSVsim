@@ -15,6 +15,8 @@ use crate::{Sig, Val, Zs};
 #[derive(Clone, Debug)]
 pub struct RawPlot {
     pub title: String,
+    /// `Date:` as written (ngspice: `Thu Dec 25 10:31:02  2025`).
+    pub date: String,
     pub name: String,
     pub complex: bool,
     /// (name, type) per vector; the first is the scale.
@@ -26,6 +28,17 @@ pub struct RawPlot {
 }
 
 impl RawPlot {
+    /// Which analysis and when it ran, as a heading:
+    /// `Transient analysis @2025-12-25 10:31:02`.
+    pub fn about(&self) -> String {
+        let name = analysis_name(&self.name);
+        match iso_date(&self.date) {
+            Some(d) => format!("{name} @{d}"),
+            None if self.date.is_empty() => name,
+            None => format!("{name} @{}", self.date),
+        }
+    }
+
     /// True for a transient analysis (the scale is time).
     pub fn is_transient(&self) -> bool {
         self.vars.first().is_some_and(|(n, t)| {
@@ -119,6 +132,7 @@ fn parse_plot(
 ) -> Result<(RawPlot, usize), String> {
     let mut plot = RawPlot {
         title: String::new(),
+        date: String::new(),
         name: String::new(),
         complex: false,
         vars: Vec::new(),
@@ -139,6 +153,7 @@ fn parse_plot(
         let (key, value) = (key.trim().to_lowercase(), value.trim());
         match key.as_str() {
             "title" => plot.title = value.to_string(),
+            "date" => plot.date = value.to_string(),
             "plotname" => plot.name = value.to_string(),
             "flags" => plot.complex = value.to_lowercase().contains("complex"),
             "no. variables" => {
@@ -184,7 +199,7 @@ fn parse_plot(
                 };
                 return Ok((plot, pos));
             }
-            _ => {} // Date:, Command:, Option:, ... are not needed
+            _ => {} // Command:, Option:, ... are not needed
         }
     }
 }
@@ -277,14 +292,53 @@ fn read_binary(
     Ok(at)
 }
 
-/// The signals of the first transient analysis in a raw file.
-pub fn read_transient(path: &std::path::Path) -> Result<Vec<Sig>, String> {
+/// `DC transfer characteristic` is `DC analysis`; others keep their words.
+fn analysis_name(plot: &str) -> String {
+    let l = plot.to_lowercase();
+    if l.starts_with("dc transfer") {
+        "DC analysis".into()
+    } else if l.starts_with("transient") {
+        "Transient analysis".into()
+    } else if l.starts_with("ac analysis") {
+        "AC analysis".into()
+    } else if plot.is_empty() {
+        "Analysis".into()
+    } else {
+        plot.to_string()
+    }
+}
+
+/// `Thu Dec 25 10:31:02  2025` as `2025-12-25 10:31:02`.
+fn iso_date(date: &str) -> Option<String> {
+    const MONTHS: [&str; 12] = [
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct",
+        "nov", "dec",
+    ];
+    let f: Vec<&str> = date.split_whitespace().collect();
+    let [_, month, day, time, year] = f.as_slice() else {
+        return None;
+    };
+    let month = month.to_lowercase();
+    let month = MONTHS.iter().position(|m| *m == month)? + 1;
+    let day: u32 = day.parse().ok()?;
+    let year: u32 = year.parse().ok()?;
+    let hms: Vec<&str> = time.split(':').collect();
+    let two = |t: &&str| t.len() == 2 && t.parse::<u8>().is_ok();
+    (hms.len() == 3 && hms.iter().all(two))
+        .then(|| format!("{year:04}-{month:02}-{day:02} {time}"))
+}
+
+/// The signals of the first transient analysis in a raw file, and its
+/// heading ([`RawPlot::about`]).
+pub fn read_transient(
+    path: &std::path::Path,
+) -> Result<(Vec<Sig>, String), String> {
     let bytes = std::fs::read(path)
         .map_err(|e| format!("can't read {}: {e}", path.display()))?;
     let plots =
         parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
     match plots.iter().find(|p| p.is_transient()) {
-        Some(p) => Ok(p.signals()),
+        Some(p) => Ok((p.signals(), p.about())),
         None => Err(format!(
             "{}: no transient analysis (found: {}); plot DC/AC with `rsvsim plot --analysis dc|ac`",
             path.display(),
@@ -348,6 +402,31 @@ Values:
             }
         }
         b
+    }
+
+    #[test]
+    fn the_heading_names_the_analysis_and_its_time() {
+        let about = |name: &str, date: &str| {
+            let raw = format!(
+                "Title: t\nDate: {date}\nPlotname: {name}\nFlags: real\n\
+                 No. Variables: 1\nNo. Points: 1\nVariables:\n\
+                 \t0\ttime\ttime\nValues:\n0\t0\n"
+            );
+            parse(raw.as_bytes()).unwrap()[0].about()
+        };
+        assert_eq!(
+            about("Transient Analysis", "Thu Dec 25 10:31:02  2025"),
+            "Transient analysis @2025-12-25 10:31:02"
+        );
+        assert_eq!(
+            about("DC transfer characteristic", "Fri Jan  2 00:05:09 2026"),
+            "DC analysis @2026-01-02 00:05:09"
+        );
+        assert_eq!(
+            about("AC Analysis", "2026/01/02 00:05"),
+            "AC analysis @2026/01/02 00:05"
+        );
+        assert_eq!(about("Operating Point", ""), "Operating Point");
     }
 
     #[test]

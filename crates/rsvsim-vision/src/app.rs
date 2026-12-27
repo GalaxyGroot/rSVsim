@@ -24,6 +24,7 @@ use crate::model::{
     Model, PALETTE_LEN, Plots, Scope, Units, contains_ci, session_path,
     tick_text, y_axis,
 };
+use crate::tabs::{Ask, Chrome, Nav, Page};
 use crate::theme::p;
 
 fn level_color(l: Level) -> Color32 {
@@ -63,6 +64,23 @@ pub struct Start {
     pub settings: crate::settings::Settings,
 }
 
+impl Start {
+    /// For a tab opened later: its window has the settings.
+    pub fn plain(message: String) -> Start {
+        Start {
+            screenshot: None,
+            messages: vec![message],
+            help: false,
+            shot_window: None,
+            pop: Vec::new(),
+            settings: crate::settings::Settings::new(
+                Default::default(),
+                Ok(String::new()),
+            ),
+        }
+    }
+}
+
 /// A screenshot in progress: taken after 60 frames of window `target`.
 pub struct Shot {
     path: Option<PathBuf>,
@@ -78,14 +96,28 @@ pub struct Shot {
 impl Shot {
     /// No screenshot.
     fn none() -> Shot {
+        Shot::new(None, None)
+    }
+
+    /// `--screenshot`, of the window `target` (default: main).
+    pub fn new(path: Option<PathBuf>, target: Option<String>) -> Shot {
         Shot {
-            path: None,
-            quit: false,
-            target: String::new(),
+            quit: path.is_some(),
+            path,
+            target: target.unwrap_or_else(|| "main".into()),
             frames: 0,
             requested: false,
             result: None,
         }
+    }
+
+    /// File ▸ Save screenshot…: of the main window, on the next frames.
+    pub fn save(&mut self, path: PathBuf) {
+        *self = Shot {
+            quit: false,
+            frames: 58,
+            ..Shot::new(Some(path), None)
+        };
     }
 
     /// One frame of window `here`; returns a status message when a File ▸
@@ -162,7 +194,7 @@ impl Shot {
 pub struct App {
     pub m: Model,
     filter: String,
-    collapsed: HashSet<String>,
+    collapsed: HashSet<(usize, String)>,
     /// Of each window.
     scroll: [f32; Model::MAX_WINDOWS],
     status: String,
@@ -185,7 +217,6 @@ pub struct App {
     /// The Export window.
     pub export: crate::export::Export,
     /// Views for View ▸ Zoom back.
-    history: crate::model::History<crate::model::View>,
     /// Where a drag-to-zoom started (time), while the button is down.
     drag_zoom: Option<f64>,
     /// Where the waves were right-clicked: time and the lane there.
@@ -196,8 +227,10 @@ pub struct App {
     /// the column does not jump while a cursor moves.
     value_chars: HashMap<String, usize>,
     overview: crate::overview::Overview,
-    /// For the window itself, sent with the next frame (title, close).
-    to_window: Vec<egui::ViewportCommand>,
+    /// For the window around it: open a file, close the tab.
+    asks: Vec<Ask>,
+    /// Where File ▸ Save session writes.
+    pub session: PathBuf,
 }
 
 struct Dragged {
@@ -314,7 +347,7 @@ fn clip_end(text: String, n: usize) -> String {
 }
 
 impl App {
-    pub fn new(m: Model, start: Start) -> Self {
+    pub fn new(mut m: Model, start: Start) -> Self {
         let file_name = m
             .source
             .path()
@@ -323,7 +356,8 @@ impl App {
             .unwrap_or_default();
         // started with --compare: show B's lanes too
         let m_has_compare = m.compare.is_some();
-        let view = m.view;
+        m.history = crate::model::History::new(m.view);
+        let session = session_path(m.source.path());
         let m_has_analysis = m.compare.is_some() || !m.markers.is_empty();
         let m_has_formula = m.lanes.iter().any(|l| l.expr.is_some());
         let compare_path = m
@@ -340,14 +374,7 @@ impl App {
             collapsed: HashSet::new(),
             scroll: [0.0; Model::MAX_WINDOWS],
             status: start.messages.join("; "),
-            shot: Shot {
-                quit: start.screenshot.is_some(),
-                path: start.screenshot,
-                target: start.shot_window.unwrap_or_else(|| "main".into()),
-                frames: 0,
-                requested: false,
-                result: None,
-            },
+            shot: Shot::new(start.screenshot, start.shot_window),
             analysis_popped: start.pop.iter().any(|p| p == "analysis"),
             ui: AnalysisUi {
                 show: m_has_analysis,
@@ -373,13 +400,13 @@ impl App {
             native: Default::default(),
             settings: start.settings,
             export: crate::export::Export::new(file_name),
-            history: crate::model::History::new(view),
             drag_zoom: None,
             menu_at: None,
             drag: None,
             value_chars: HashMap::new(),
             overview: Default::default(),
-            to_window: Vec::new(),
+            asks: Vec::new(),
+            session,
         }
     }
 
@@ -388,68 +415,25 @@ impl App {
         self.live.is_none() && self.m.source.path().as_os_str().is_empty()
     }
 
-    /// File ▸ Open…: a time-domain file replaces this one (its session is
-    /// loaded when there is one); a DC/AC raw file opens in a new window.
-    fn open_file(&mut self, path: &std::path::Path) {
-        match crate::xyview::xy_for(path, None) {
-            Ok(Some(_)) => {
-                self.status = match crate::help::open_in_new_window(path) {
-                    Ok(()) => {
-                        if self.no_file() {
-                            // that window takes the place of this empty one
-                            self.to_window.push(egui::ViewportCommand::Close);
-                        }
-                        format!("opened {} in a new window", path.display())
-                    }
-                    Err(e) => e,
-                };
-                return;
-            }
-            Ok(None) => {}
-            Err(e) => {
-                self.status = e;
-                return;
-            }
+    /// Windows, signals, zoom and cursors, to put back later.
+    pub fn state(&self) -> crate::model::Session {
+        self.m.session()
+    }
+
+    /// The file was written again: the same lanes with its new data.
+    /// Returns what could not be restored.
+    pub fn reload(&mut self, source: rsvsim_wave::Source) -> Vec<String> {
+        let mut s = self.m.session();
+        if self.m.view == self.m.fit() {
+            s.view = None; // the whole run, also when it is longer now
         }
-        let source = match rsvsim_wave::Source::open(path, self.m.csv_unit) {
-            Ok(s) => s,
-            Err(e) => {
-                self.status = e;
-                return;
-            }
-        };
         let mut m = Model::new(source);
         m.csv_unit = self.m.csv_unit;
-        let mut msg = format!("opened {}", path.display());
-        let sp = session_path(path);
-        if sp.is_file() {
-            match Model::load_session(&sp) {
-                Ok(s) => {
-                    let problems = m.apply(&s);
-                    msg.push_str(" with its session");
-                    if !problems.is_empty() {
-                        msg.push_str(&format!("; {}", problems.join("; ")));
-                    }
-                }
-                Err(e) => msg.push_str(&format!("; {e}")),
-            }
-        }
-        if m.lanes.is_empty() && m.names.len() <= 12 {
-            let names = m.names.clone();
-            m.add(&names, None);
-        }
+        let problems = m.apply(&s);
         self.m = m;
-        let name = path
-            .file_name()
-            .map_or_else(String::new, |f| f.to_string_lossy().into_owned());
-        self.to_window.push(egui::ViewportCommand::Title(format!(
-            "rsvsim vision — {name}"
-        )));
-        self.export = crate::export::Export::new(name);
-        self.ui.compare_path.clear();
-        self.ui.log_path.clear();
-        self.ui.show_b = false;
-        self.status = msg;
+        self.drag = None;
+        self.menu_at = None;
+        problems
     }
 
     /// File ▸ Compare with…
@@ -493,11 +477,7 @@ impl App {
     fn screenshot_dialog(&mut self) {
         let start = self.m.source.path().to_path_buf();
         if let Some(p) = crate::help::save_png_as(Some(&start)) {
-            self.shot.path = Some(p);
-            self.shot.quit = false;
-            self.shot.requested = false;
-            self.shot.target = "main".into();
-            self.shot.frames = 58; // take it on the next frames
+            self.shot.save(p);
         }
     }
 
@@ -511,7 +491,9 @@ impl App {
         let end = self.m.end;
         let mid = (self.m.view.from + self.m.view.to) / 2.0;
         match c {
-            Cmd::Open => self.open_dialog(),
+            Cmd::Open => self.asks.push(Ask::Open),
+            Cmd::AddFiles => self.asks.push(Ask::AddFiles),
+            Cmd::CloseTab => self.asks.push(Ask::CloseTab),
             Cmd::Compare => self.compare_dialog(),
             Cmd::LoadLog => self.log_dialog(),
             Cmd::SaveSession => self.save_session(),
@@ -533,8 +515,8 @@ impl App {
             Cmd::PlotsAuto => self.m.plots = Plots::Auto,
             Cmd::PlotsAnalog => self.m.plots = Plots::Analog,
             Cmd::PlotsDigital => self.m.plots = Plots::Digital,
-            Cmd::Merge => self.m.merge_all(true),
-            Cmd::Split => self.m.merge_all(false),
+            Cmd::Merge => self.m.merge_in(self.m.active, true),
+            Cmd::Split => self.m.merge_in(self.m.active, false),
             Cmd::NewWindow => self.m.add_window(),
             Cmd::CloseWindow => self.m.close_window(self.m.active),
             Cmd::Analysis => self.ui.show = !self.ui.show,
@@ -581,18 +563,24 @@ impl App {
             | Cmd::SaveSession
             | Cmd::LoadSession
             | Cmd::Export
+            | Cmd::CloseTab
                 if self.no_file() =>
             {
                 false
             }
-            Cmd::Open | Cmd::SaveSession | Cmd::LoadSession => !live,
+            Cmd::Open
+            | Cmd::AddFiles
+            | Cmd::CloseTab
+            | Cmd::SaveSession
+            | Cmd::LoadSession => !live,
+            Cmd::LogX => false,
             Cmd::AnalysisPopped => self.ui.show,
             Cmd::CalculatorPopped => self.calc.show,
             Cmd::NewWindow => self.m.windows < Model::MAX_WINDOWS,
             Cmd::CloseWindow => self.m.windows > 1,
             Cmd::Merge | Cmd::Split => self.analog_lanes() > 1,
             Cmd::BLanes => self.m.compare.is_some(),
-            Cmd::ZoomBack => self.history.can_go_back(),
+            Cmd::ZoomBack => self.m.history.can_go_back(),
             _ => self.live.as_ref().is_none_or(|lv| lv.enabled(c)),
         }
     }
@@ -610,6 +598,7 @@ impl App {
         // what the plot shows: zoom, lanes, cursors, the end of a live run
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (
+            m.active,
             m.view.from.to_bits(),
             m.view.to.to_bits(),
             m.end,
@@ -618,7 +607,7 @@ impl App {
         )
             .hash(&mut h);
         for l in &m.lanes {
-            (&l.name, &l.style).hash(&mut h);
+            (&l.name, &l.style, l.window).hash(&mut h);
         }
         let cursors = m.cursor_a.is_some() && m.cursor_b.is_some();
         let start = m.source.path().to_path_buf();
@@ -639,7 +628,13 @@ impl App {
             } else {
                 Vec::new()
             };
-            m.export_range(from, to, o.width, &o.title, &marks)
+            m.export_range(
+                Some(m.active),
+                (from, to),
+                o.width,
+                &o.title,
+                &marks,
+            )
         };
         let subject = crate::export::Subject {
             kind: "waves",
@@ -666,8 +661,27 @@ impl App {
                 .clicked()
             {
                 ui.close();
-                self.open_dialog();
+                self.asks.push(Ask::Open);
             }
+            if ui
+                .add_enabled(!live, egui::Button::new("Add files to the list…"))
+                .clicked()
+            {
+                ui.close();
+                self.asks.push(Ask::AddFiles);
+            }
+            if ui
+                .add_enabled(
+                    !live && file,
+                    egui::Button::new("Close tab")
+                        .shortcut_text(crate::help::cmd("W")),
+                )
+                .clicked()
+            {
+                ui.close();
+                self.asks.push(Ask::CloseTab);
+            }
+            ui.separator();
             if ui
                 .add_enabled(file, egui::Button::new("Compare with…"))
                 .clicked()
@@ -774,7 +788,7 @@ impl App {
             }
             if ui
                 .add_enabled(
-                    self.history.can_go_back(),
+                    self.m.history.can_go_back(),
                     egui::Button::new("Zoom back").shortcut_text("B"),
                 )
                 .clicked()
@@ -799,14 +813,14 @@ impl App {
                 .add_enabled(several, egui::Button::new("Merge analog signals"))
                 .clicked()
             {
-                self.m.merge_all(true);
+                self.m.merge_in(self.m.active, true);
                 ui.close();
             }
             if ui
                 .add_enabled(several, egui::Button::new("Split analog signals"))
                 .clicked()
             {
-                self.m.merge_all(false);
+                self.m.merge_in(self.m.active, false);
                 ui.close();
             }
             if ui
@@ -869,20 +883,14 @@ impl App {
         });
     }
 
-    fn open_dialog(&mut self) {
-        let start = self.m.source.path().to_path_buf();
-        if let Some(p) = crate::help::pick_waveform(Some(&start)) {
-            self.open_file(&p);
-        }
-    }
-
-    /// Cmd/Ctrl + O, S, Q.
+    /// Cmd/Ctrl + O, W, S, Q.
     fn shortcuts(&mut self, ctx: &egui::Context) {
         use egui::{KeyboardShortcut, Modifiers};
         let sc = |k| KeyboardShortcut::new(Modifiers::COMMAND, k);
-        let (open, save, quit, prefs) = ctx.input_mut(|i| {
+        let (open, close, save, quit, prefs) = ctx.input_mut(|i| {
             (
                 i.consume_shortcut(&sc(Key::O)),
+                i.consume_shortcut(&sc(Key::W)),
                 i.consume_shortcut(&sc(Key::S)),
                 i.consume_shortcut(&sc(Key::Q)),
                 i.consume_shortcut(&sc(Key::Comma)),
@@ -893,7 +901,10 @@ impl App {
         }
         let live = self.live.is_some();
         if open && !live {
-            self.open_dialog();
+            self.asks.push(Ask::Open);
+        }
+        if close && !live && !self.no_file() {
+            self.asks.push(Ask::CloseTab);
         }
         if save && !live && !self.no_file() {
             self.save_session();
@@ -1194,7 +1205,7 @@ impl App {
     }
 
     fn save_session(&mut self) {
-        let p = session_path(self.m.source.path());
+        let p = self.session.clone();
         self.status = match self.m.save(&p) {
             Ok(()) => format!("saved {}", p.display()),
             Err(e) => e,
@@ -1202,7 +1213,7 @@ impl App {
     }
 
     fn load_session(&mut self) {
-        let p = session_path(self.m.source.path());
+        let p = self.session.clone();
         self.status = match Model::load_session(&p) {
             Ok(s) => {
                 let problems = self.m.apply(&s);
@@ -1284,7 +1295,7 @@ impl App {
         }
         if ui
             .add_enabled(
-                self.history.can_go_back(),
+                self.m.history.can_go_back(),
                 egui::Button::new("Zoom back").shortcut_text("B"),
             )
             .clicked()
@@ -1308,13 +1319,15 @@ impl App {
     /// windows; analog panels then share the window's height equally.
     fn fit_vertical(&mut self) {
         for i in 0..self.m.lanes.len() {
-            self.m.set_size(&[i], 1.0);
+            if self.m.lanes[i].window == self.m.active {
+                self.m.set_size(&[i], 1.0);
+            }
         }
     }
 
     /// View ▸ Zoom back: the view before the last zoom or pan.
     fn zoom_back(&mut self) {
-        if let Some(v) = self.history.back() {
+        if let Some(v) = self.m.history.back() {
             self.m.view = v;
         }
     }
@@ -1384,14 +1397,14 @@ impl App {
                 )
                 .clicked()
             {
-                self.m.merge_all(true);
+                self.m.merge_in(self.m.active, true);
             }
             if ui
                 .add_enabled(several, egui::Button::new("Split"))
                 .on_hover_text("Each analog signal in its own panel")
                 .clicked()
             {
-                self.m.merge_all(false);
+                self.m.merge_in(self.m.active, false);
             }
             if ui
                 .add_enabled(
@@ -1399,7 +1412,8 @@ impl App {
                     egui::Button::new("+ Window"),
                 )
                 .on_hover_text(
-                    "Another window beside these; drag signals between them",
+                    "Another window beside these, with its own zoom and \
+                     cursors; click a window to use the toolbar for it",
                 )
                 .clicked()
             {
@@ -1414,31 +1428,15 @@ impl App {
                      rise time, frequency",
                 );
             // the rest of the row, at the right
-            let room = ui.available_rect_before_wrap();
-            let w = (room.width() - 8.0).min(crate::overview::MAX_W);
-            if w >= crate::overview::MIN_W && !self.m.lanes.is_empty() {
-                let right = room.right() - 4.0;
-                let r = Rect::from_x_y_ranges(
-                    right - w..=right,
-                    ui.min_rect().y_range(),
-                );
+            if let Some(r) = crate::overview::place(ui)
+                && !self.m.lanes.is_empty()
+            {
                 self.overview.show(ui, r, &mut self.m);
             }
         });
     }
 
     fn tree(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label("🔍");
-            ui.text_edit_singleline(&mut self.filter);
-        });
-        ui.label(
-            egui::RichText::new(
-                "double-click or drag adds a signal; right-click for more",
-            )
-            .color(p().dim),
-        );
-        ui.separator();
         let filter = self.filter.clone();
         let shown: HashSet<String> =
             self.m.lanes.iter().map(|l| l.name.clone()).collect();
@@ -1449,19 +1447,7 @@ impl App {
             shown: &shown,
             acts: Vec::new(),
         };
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                scope_ui(
-                    ui,
-                    &self.m.tree,
-                    "",
-                    0,
-                    &mut t,
-                    &mut self.live,
-                    &self.m,
-                );
-            });
+        scope_ui(ui, &self.m.tree, "", 0, &mut t, &mut self.live, &self.m);
         for act in t.acts {
             match act {
                 TreeAct::Add {
@@ -1469,12 +1455,12 @@ impl App {
                     group,
                     style,
                 } => {
-                    let n = names.len();
-                    self.m.add_styled(&names, group.as_deref(), style);
-                    self.status = format!(
-                        "added {n} signal{}",
-                        if n == 1 { "" } else { "s" }
-                    );
+                    let n = self.m.add_styled(&names, group.as_deref(), style);
+                    self.status = match n {
+                        0 => "already shown in this window".into(),
+                        1 => "added 1 signal".into(),
+                        n => format!("added {n} signals"),
+                    };
                 }
                 TreeAct::Remove(name) => {
                     while let Some(i) =
@@ -1485,9 +1471,12 @@ impl App {
                     self.status = format!("removed {name}");
                 }
                 TreeAct::Select(name) => {
-                    // the lane too, when it is shown
+                    // the lane too, when it is shown (the framed window
+                    // first)
                     self.m.selected =
-                        self.m.lanes.iter().position(|l| l.name == name);
+                        self.m.lane_in(&name, self.m.active).or_else(|| {
+                            self.m.lanes.iter().position(|l| l.name == name)
+                        });
                     self.tree_sel = Some(name);
                 }
                 TreeAct::Drag(name) => {
@@ -1553,14 +1542,22 @@ impl App {
             if i.key_pressed(Key::ArrowRight) {
                 self.m.view.pan(0.2, end);
             }
-            if i.key_pressed(Key::ArrowUp) {
-                let i = self.m.selected.map_or(0, |s| s.saturating_sub(1));
-                self.m.select(i, false);
+            // the lanes of the framed window
+            let mine: Vec<usize> = (0..self.m.lanes.len())
+                .filter(|k| self.m.lanes[*k].window == self.m.active)
+                .collect();
+            let at = self
+                .m
+                .selected
+                .and_then(|s| mine.iter().position(|k| *k == s));
+            if i.key_pressed(Key::ArrowUp)
+                && let Some(k) = mine.get(at.map_or(0, |k| k.saturating_sub(1)))
+            {
+                self.m.select(*k, false);
             }
-            if i.key_pressed(Key::ArrowDown) && !self.m.lanes.is_empty() {
-                let last = self.m.lanes.len() - 1;
-                let i = self.m.selected.map_or(0, |s| (s + 1).min(last));
-                self.m.select(i, false);
+            if i.key_pressed(Key::ArrowDown) && !mine.is_empty() {
+                let k = at.map_or(0, |k| (k + 1).min(mine.len() - 1));
+                self.m.select(mine[k], false);
             }
             for (key, forward) in [(Key::N, true), (Key::P, false)] {
                 if i.key_pressed(key)
@@ -1625,7 +1622,9 @@ impl App {
                 }
                 current = g;
             }
-            if g.is_some_and(|g| self.collapsed.contains(g)) {
+            if g.is_some_and(|g| {
+                self.collapsed.contains(&(window, g.to_string()))
+            }) {
                 continue;
             }
             let b: Vec<usize> = block
@@ -1755,12 +1754,12 @@ impl App {
             );
             ui.add_space(10.0);
             if ui.button("Open…").clicked() {
-                self.open_dialog();
+                self.asks.push(Ask::Open);
             }
         });
     }
 
-    /// The waves: one window or more, with the same time axis.
+    /// The waves: one window or more, each with its own zoom and cursors.
     fn waves(&mut self, ui: &mut egui::Ui) {
         let avail = ui.available_rect_before_wrap();
         let (rect, _) = ui.allocate_exact_size(avail.size(), Sense::hover());
@@ -1781,12 +1780,16 @@ impl App {
                 if press.is_some_and(|p| tile.contains(p)) {
                     self.m.active = w;
                 }
+                self.m.use_window(w);
                 self.window(ui, tile.shrink(1.0), w, &mut drawn);
+                let now = ui.input(|i| i.time);
+                self.m.history.note(self.m.view, now);
                 let id = ui.id().with(("close", w));
                 if crate::window::close_button(ui, id, *tile) {
                     close = Some(w);
                 }
             }
+            self.m.use_window(self.m.active);
             if let Some(tile) = tiles.get(self.m.active) {
                 ui.painter().rect_stroke(
                     *tile,
@@ -1802,6 +1805,7 @@ impl App {
             }
         }
         self.drop_signal(ui, rect, &drawn);
+        self.m.use_window(self.m.active);
     }
 
     /// Where a signal dragged to `pos` goes, and the area to mark.
@@ -1879,6 +1883,11 @@ impl App {
             Drop::Place(None, w) if w == self.m.windows => {
                 "open a new window".into()
             }
+            Drop::Place(_, w)
+                if d.lane.is_none() && self.m.lane_in(&d.name, w).is_none() =>
+            {
+                "add here".into()
+            }
             Drop::Place(..) => "move here".into(),
         });
         crate::window::show_drag(ui, pos, &d.name, what, to.map(|t| t.1));
@@ -1891,24 +1900,36 @@ impl App {
         let i = match d.lane {
             Some(i) if known(&i) => i,
             Some(_) => return,
-            None => match self.m.lanes.iter().position(|l| l.name == d.name) {
-                Some(i) => i,
-                None => {
-                    self.m.add(std::slice::from_ref(&d.name), None);
-                    match self.m.lanes.len().checked_sub(1) {
-                        Some(i) if self.m.lanes[i].name == d.name => i,
-                        _ => return,
+            // from the list: a lane in that window, besides those in others
+            None => {
+                let w = match to {
+                    Drop::Merge(j) => self.m.lanes[j].window,
+                    Drop::Place(_, w) => w,
+                };
+                match self.m.lane_in(&d.name, w) {
+                    Some(i) => i,
+                    None => {
+                        self.m.active = w; // it may be a new one
+                        if self.m.add_styled(
+                            std::slice::from_ref(&d.name),
+                            None,
+                            "auto",
+                        ) == 0
+                        {
+                            self.m.active = w.min(self.m.windows - 1);
+                            return;
+                        }
+                        self.m.lanes.len() - 1
                     }
                 }
-            },
+            }
         };
-        match to {
+        let at = match to {
             Drop::Merge(j) => self.m.merge(i, j),
             Drop::Place(next_to, w) => self.m.place(i, next_to, w),
         };
-        if let Some(s) = self.m.selected {
-            self.m.active = self.m.lanes[s].window;
-        }
+        self.m.selected = Some(at);
+        self.m.active = self.m.lanes[at].window;
     }
 
     /// One window of waves: time ruler, names and lanes.
@@ -1919,6 +1940,12 @@ impl App {
         window: usize,
         drawn: &mut Vec<Drawn>,
     ) {
+        let rect = crate::window::heading(
+            ui,
+            rect,
+            self.m.source.about(),
+            self.m.windows,
+        );
         let resp = ui.interact(
             rect,
             ui.id().with(("waves", window)),
@@ -1937,7 +1964,7 @@ impl App {
             rect.split_top_bottom_at_y(rect.top() + RULER_H)
         };
         let heights = self.heights(&rows, area.height());
-        let name_w = self.name_width(&rows, rect.width());
+        let name_w = self.name_width(&rows, window, rect.width());
         // digital lanes start at the names, unless a panel needs its values
         let wave_x0 = rect.left() + name_w + if analog { AXIS_W } else { 0.0 };
         // more units in a panel than one: their axes go to the right
@@ -2150,7 +2177,8 @@ impl App {
                             Vec2::new(rect.width(), h),
                         );
                         painter.rect_filled(r, CornerRadius::ZERO, p().group);
-                        let open = !self.collapsed.contains(name);
+                        let key = (window, name.clone());
+                        let open = !self.collapsed.contains(&key);
                         painter.text(
                             Pos2::new(rect.left() + 6.0, y + h / 2.0),
                             Align2::LEFT_CENTER,
@@ -2160,14 +2188,14 @@ impl App {
                         );
                         let hit = ui.interact(
                             r.intersect(clip),
-                            ui.id().with(("group", name)),
+                            ui.id().with(("group", window, name)),
                             Sense::click(),
                         );
                         if hit.clicked() {
                             if open {
-                                self.collapsed.insert(name.clone());
+                                self.collapsed.insert(key);
                             } else {
-                                self.collapsed.remove(name);
+                                self.collapsed.remove(&key);
                             }
                         }
                     }
@@ -2315,7 +2343,8 @@ impl App {
         }
         let id = ui.id().with(("names", window));
         if let Some(d) = crate::window::divider(ui, id, area, name_w) {
-            self.settings.names_moved(d);
+            let n = self.m.windows;
+            self.m.name_widths.moved(window, n, d, &mut self.settings);
         }
         for (k, e) in edges {
             match e {
@@ -2483,7 +2512,7 @@ impl App {
 
     /// The width of the name column in a window `width` wide: as dragged,
     /// else what the names and values need.
-    fn name_width(&mut self, rows: &[Row], width: f32) -> f32 {
+    fn name_width(&mut self, rows: &[Row], window: usize, width: f32) -> f32 {
         let at = self.m.cursor_a.unwrap_or(self.m.view.from.max(0.0) as Zs);
         let mut need: f32 = 0.0;
         for r in rows {
@@ -2515,7 +2544,7 @@ impl App {
             }
         }
         let least = crate::window::MIN_NAMES;
-        match self.settings.prefs.names {
+        match self.m.name_widths.get(window, self.settings.prefs.names) {
             Some(w) => f32::from(w).min(width * 0.6).max(least),
             None => need.min(width * 0.35).min(360.0).max(least),
         }
@@ -3285,7 +3314,7 @@ fn scope_ui(
             );
             ui.separator();
             let add_text = if shown {
-                "Add another lane"
+                "Add to the framed window"
             } else {
                 "Add to the waves"
             };
@@ -3385,14 +3414,41 @@ fn save_png(
         .map_err(|e| format!("can't write {}: {e}", path.display()))
 }
 
-impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+impl Page for App {
+    fn chrome(&mut self) -> Chrome<'_> {
+        Chrome {
+            settings: &mut self.settings,
+            shot: &mut self.shot,
+            native: &mut self.native,
+            help: &mut self.help_open,
+            about: &mut self.about_open,
+        }
+    }
+
+    fn asks(&mut self) -> Vec<Ask> {
+        std::mem::take(&mut self.asks)
+    }
+
+    fn say(&mut self, text: String) {
+        self.status = text;
+    }
+
+    fn filter(&mut self) -> &mut String {
+        &mut self.filter
+    }
+
+    fn hint(&self) -> &'static str {
+        "double-click or drag adds a signal; right-click for more"
+    }
+
+    fn signals(&mut self, ui: &mut egui::Ui) {
+        self.tree(ui);
+    }
+
+    fn frame(&mut self, ctx: &egui::Context, mut nav: Option<&mut Nav>) {
         crate::icon::settle(ctx);
         self.settings.frame(ctx);
-        for c in self.to_window.drain(..) {
-            ctx.send_viewport_cmd(c);
-        }
-        self.history.note(self.m.view, ctx.input(|i| i.time));
+        self.m.history.note(self.m.view, ctx.input(|i| i.time));
         if self.shot.quit && self.shot.path.is_some() {
             let key = match self.shot.target.as_str() {
                 "debug" => Some("rsvsim-debug-panel"),
@@ -3484,11 +3540,11 @@ impl eframe::App for App {
             .default_width(260.0)
             .min_width(160.0)
             .show(ctx, |ui| {
-                // keep the panel's width (default or dragged), not the
-                // content's
-                ui.set_min_width(ui.max_rect().width());
-                self.tree(ui);
+                crate::tabs::side(ui, nav.as_deref_mut(), self);
             });
+        if let Some(nav) = nav {
+            nav.bar(ctx);
+        }
         if self.ui.show && self.analysis_popped {
             let mut open = true;
             crate::window::host(
@@ -3628,6 +3684,7 @@ mod tests {
         )
         .unwrap();
         let mut m = Model::new(Source::Samples {
+            about: None,
             path: "t.csv".into(),
             sigs,
         });
@@ -3649,30 +3706,19 @@ mod tests {
     }
 
     #[test]
-    fn starts_empty_and_opens_a_file() {
+    fn starts_empty_and_asks_for_a_file() {
         use crate::native_menu::Cmd;
         let mut a = app();
         a.m = Model::new(Source::Samples {
+            about: None,
             path: Default::default(),
             sigs: Vec::new(),
         });
         assert!(a.no_file());
         assert!(a.enabled(Cmd::Open));
         assert!(!a.enabled(Cmd::SaveSession) && !a.enabled(Cmd::Export));
-        // a file that can't be read leaves the window as it was
-        a.open_file(std::path::Path::new("missing.csv"));
-        assert!(a.no_file() && !a.status.is_empty());
-
-        let d = tempfile::tempdir().unwrap();
-        let f = d.path().join("w.csv");
-        std::fs::write(&f, "time_ns,q\n0,0\n10,1\n").unwrap();
-        a.open_file(&f);
-        assert!(!a.no_file() && a.enabled(Cmd::SaveSession));
-        assert_eq!(a.m.lanes.len(), 1);
-        assert!(matches!(
-            a.to_window.as_slice(),
-            [egui::ViewportCommand::Title(t)] if t.ends_with("w.csv")
-        ));
+        a.run_cmd(Cmd::Open, &egui::Context::default());
+        assert_eq!(a.asks(), [Ask::Open]);
     }
 
     /// Run frames of the waveform area, one per batch of events.
@@ -3691,7 +3737,7 @@ mod tests {
             };
             let _ = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| a.waves(ui));
-                a.history.note(a.m.view, ctx.input(|i| i.time));
+                a.m.history.note(a.m.view, ctx.input(|i| i.time));
             });
         }
     }
@@ -3812,7 +3858,7 @@ mod tests {
         let mut a = analog_app(&["v(a)", "v(b)"]);
         let width = |a: &mut App| {
             let rows = a.rows(0);
-            a.name_width(&rows, 984.0)
+            a.name_width(&rows, 0, 984.0)
         };
         let fit = width(&mut a);
         // the name and a value like -535.6 mV, not much more
@@ -3823,11 +3869,225 @@ mod tests {
         assert_eq!(a.m.view, a.m.fit());
         drive(&mut a, Modifiers::NONE, drag_from(line(200.0), line(5.0)));
         assert_eq!(width(&mut a), crate::window::MIN_NAMES);
-        a.settings.names_moved(crate::window::Divider::Fit);
+        let fit_it = crate::window::Divider::Fit;
+        a.m.name_widths.moved(0, 1, fit_it, &mut a.settings);
         assert_eq!(width(&mut a), fit);
         // a long name does not take the plot's place
         a.m.lanes[0].name = "x".repeat(200);
         assert!(width(&mut a) <= 984.0 * 0.35);
+    }
+
+    #[test]
+    fn each_window_has_its_own_cursors() {
+        let mut a = analog_app(&["v(a)", "v(b)"]);
+        a.m.windows = 2;
+        a.m.lanes[1].window = 1;
+        let click = |x: f32, modifiers: Modifiers| {
+            let pos = Pos2::new(x, 200.0);
+            let button = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers,
+            };
+            vec![
+                vec![Event::PointerMoved(pos)],
+                vec![button(true)],
+                vec![button(false)],
+                vec![],
+            ]
+        };
+        drive(&mut a, Modifiers::NONE, click(300.0, Modifiers::NONE));
+        let left = a.m.cursor_a;
+        assert!(left.is_some() && a.m.active == 0);
+        // the right window has none until it is clicked
+        drive(&mut a, Modifiers::SHIFT, click(900.0, Modifiers::SHIFT));
+        assert_eq!((a.m.active, a.m.cursor_a), (1, None));
+        let right = a.m.cursor_b;
+        assert!(right.is_some());
+        let all = |a: &App| -> Vec<(Option<Zs>, Option<Zs>)> {
+            let time = |t: Option<f64>| t.map(|t| t as Zs);
+            let mut panes = a.m.session().panes;
+            panes.truncate(a.m.windows);
+            panes
+                .iter()
+                .map(|p| (time(p.cursor_a), time(p.cursor_b)))
+                .collect()
+        };
+        let want = [(left, None), (None, right)];
+        assert_eq!(all(&a), want);
+        // a session and a reload keep them
+        let text = toml::to_string(&a.m.session()).unwrap();
+        let s: crate::model::Session = toml::from_str(&text).unwrap();
+        a.m.apply(&s);
+        assert_eq!(all(&a), want);
+        assert_eq!((a.m.active, a.m.cursor_b), (1, right));
+        // one from before had the same in all windows
+        let old = crate::model::Session {
+            cursor_a: left.map(|t| t as f64),
+            cursor_b: None,
+            panes: Vec::new(),
+            ..s
+        };
+        a.m.apply(&old);
+        assert_eq!(all(&a), [(left, None), (left, None)]);
+        // a closed window's go with it
+        a.m.apply(&crate::model::Session {
+            panes: vec![
+                crate::model::Pane {
+                    cursor_a: Some(5.0),
+                    ..Default::default()
+                },
+                crate::model::Pane {
+                    cursor_a: Some(6.0),
+                    ..Default::default()
+                },
+            ],
+            ..old
+        });
+        a.m.close_window(1);
+        assert_eq!((a.m.cursor_a, a.m.windows), (Some(5), 1));
+        // while debugging A is the current time everywhere
+        a.m.looks.shared = true;
+        a.m.add_window();
+        assert_eq!(all(&a), [(Some(5), None), (Some(5), None)]);
+    }
+
+    #[test]
+    fn each_window_has_its_own_zoom_and_drawing() {
+        use crate::native_menu::Cmd;
+        let mut a = analog_app(&["v(a)", "v(b)", "v(c)", "bit"]);
+        a.m.windows = 2;
+        a.m.lanes[2].window = 1;
+        a.m.lanes[3].window = 1;
+        let full = a.m.fit();
+        let views = |a: &mut App| {
+            let at = a.m.active;
+            let v = [0, 1].map(|w| {
+                a.m.use_window(w);
+                a.m.view
+            });
+            a.m.use_window(at);
+            v
+        };
+        // a wheel over the right window zooms that one, framed or not
+        let over = Pos2::new(900.0, 200.0);
+        let events = vec![
+            vec![Event::PointerMoved(over)],
+            vec![Event::Zoom(2.0)],
+            vec![],
+        ];
+        drive(&mut a, Modifiers::NONE, events);
+        let v = views(&mut a);
+        assert_eq!((a.m.active, v[0]), (0, full));
+        assert!(v[1].span() < full.span() * 0.6);
+        // the toolbar's Fit is for the framed one
+        a.run_cmd(Cmd::ZoomIn, &egui::Context::default());
+        a.run_cmd(Cmd::PlotsAnalog, &egui::Context::default());
+        a.run_cmd(Cmd::Merge, &egui::Context::default());
+        let zoomed = views(&mut a);
+        assert!(zoomed[0].span() < full.span());
+        assert_eq!(zoomed[1], v[1]);
+        assert_eq!(shown(&a, 0), [vec!["v(a)", "v(b)"]]);
+        assert_eq!(shown(&a, 1), [vec!["v(c)"], vec!["bit"]]);
+        // `bit` is not analog in the right window
+        assert_ne!(a.m.style(3), Style::Analog);
+        // zoom back is per window too
+        a.m.active = 1;
+        a.m.use_window(1);
+        a.zoom_back();
+        let back = views(&mut a);
+        assert_eq!(back, [zoomed[0], full]);
+        // reloading and sessions keep both
+        let s = a.m.session();
+        a.m.apply(&s);
+        assert_eq!(views(&mut a), back);
+        // a new window shows everything
+        a.m.add_window();
+        assert_eq!((a.m.view, a.m.plots), (full, Plots::Auto));
+        // the export is of the framed window
+        a.m.active = 0;
+        a.m.use_window(0);
+        let svg = |w| a.m.export_range(w, (0.0, 1e12), 800, "", &[]);
+        let labels = |t: String| (t.contains("v(a)"), t.contains("v(c)"));
+        assert_eq!(labels(svg(Some(0)).unwrap()), (true, false));
+        assert_eq!(labels(svg(None).unwrap()), (true, true));
+    }
+
+    #[test]
+    fn each_window_has_its_own_name_column() {
+        let mut a = analog_app(&["v(a)", "v(b)"]);
+        a.m.windows = 2;
+        a.m.lanes[1].window = 1;
+        let width = |a: &mut App, w: usize| {
+            let rows = a.rows(w);
+            a.name_width(&rows, w, 490.0)
+        };
+        let fit = width(&mut a, 0);
+        let line = |w: f32| Pos2::new(8.0 + w, 100.0);
+        drive(&mut a, Modifiers::NONE, drag_from(line(fit), line(200.0)));
+        // the frame of a window is a point wide
+        assert!((width(&mut a, 0) - 200.0).abs() < 2.0);
+        assert_eq!(width(&mut a, 1), fit);
+        // a new window starts with the last width; moving its line leaves
+        // the others
+        a.m.add_window();
+        assert!((width(&mut a, 2) - 200.0).abs() < 2.0);
+        let to = crate::window::Divider::Width(90.0);
+        a.m.name_widths.moved(2, 3, to, &mut a.settings);
+        let all = |a: &mut App| [0, 1, 2].map(|w| width(a, w));
+        let now = all(&mut a);
+        assert!((now[0] - 200.0).abs() < 2.0);
+        assert_eq!(now[1..], [fit, 90.0]);
+        // sessions keep them; a closed window takes its width along
+        let s = a.m.session();
+        let s: crate::model::Session =
+            toml::from_str(&toml::to_string(&s).unwrap()).unwrap();
+        a.m.apply(&s);
+        assert_eq!(all(&mut a), now);
+        a.m.close_window(1);
+        assert_eq!(width(&mut a, 1), 90.0);
+    }
+
+    #[test]
+    fn a_heading_names_the_analysis_above_the_plots() {
+        let texts = |a: &mut App| {
+            let ctx = egui::Context::default();
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    Pos2::ZERO,
+                    Vec2::new(1000.0, 500.0),
+                )),
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| a.waves(ui));
+            });
+            out.shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => {
+                        Some((t.galley.text().to_string(), t.pos.y))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut a = analog_app(&["v(a)"]);
+        let y = |t: &[(String, f32)], what: &str| {
+            t.iter().find(|t| t.0 == what).map(|t| t.1)
+        };
+        let before = y(&texts(&mut a), "v(a)").expect("the name");
+        let head = "Transient analysis @2025-12-25 10:31:02";
+        if let Source::Samples { about, .. } = &mut a.m.source {
+            *about = Some(head.into());
+        }
+        a.m.windows = 2; // each window has one
+        let t = texts(&mut a);
+        assert_eq!(t.iter().filter(|t| t.0 == head).count(), 2);
+        let name = y(&t, "v(a)").expect("the name");
+        assert!(name >= before + crate::window::HEADING_H);
+        assert!(y(&t, head).expect("the heading") < 8.0 + 24.0);
     }
 
     #[test]
@@ -3952,6 +4212,7 @@ mod tests {
             linear: false,
         });
         a.m = Model::new(Source::Samples {
+            about: None,
             path: "t.csv".into(),
             sigs,
         });
@@ -4053,6 +4314,54 @@ mod tests {
         };
         assert_eq!(at(60.0).as_deref(), Some("v(c)"));
         assert_eq!(at(440.0).as_deref(), Some("v(a)"));
+    }
+
+    #[test]
+    fn a_signal_can_be_in_several_windows() {
+        let mut a = analog_app(&["v(a)", "v(b)"]);
+        a.m.add_window();
+        // double click: into the framed window, once
+        assert_eq!(a.m.add_styled(&["v(a)".into()], None, "auto"), 1);
+        assert_eq!(a.m.add_styled(&["v(a)".into()], None, "auto"), 0);
+        // dragged from the list: onto a panel, and to the right edge
+        let from_list = |name: &str| Dragged {
+            name: name.into(),
+            lane: None,
+            analog: true,
+        };
+        let j = a.m.lane_in("v(a)", 1).unwrap();
+        a.drop_on(&from_list("v(b)"), Drop::Merge(j));
+        a.drop_on(&from_list("v(a)"), Drop::Place(None, 2));
+        let all = |a: &App| -> Vec<Vec<Vec<String>>> {
+            (0..a.m.windows)
+                .map(|w| {
+                    let b = shown(a, w);
+                    b.iter()
+                        .map(|b| b.iter().map(|n| n.to_string()).collect())
+                        .collect()
+                })
+                .collect()
+        };
+        let want = [
+            vec![vec!["v(a)"], vec!["v(b)"]],
+            vec![vec!["v(a)", "v(b)"]],
+            vec![vec!["v(a)"]],
+        ];
+        assert_eq!(all(&a), want);
+        assert_eq!(a.m.active, 2);
+        // dropped where it is already: no second copy there
+        a.drop_on(&from_list("v(a)"), Drop::Place(None, 2));
+        assert_eq!(all(&a), want);
+        // a session keeps every copy
+        let s = a.m.session();
+        assert_eq!(a.m.apply(&s), Vec::<String>::new());
+        assert_eq!(all(&a), want);
+        drive(&mut a, Modifiers::NONE, vec![vec![]]);
+        // removing one copy leaves the others
+        let i = a.m.lane_in("v(a)", 1).unwrap();
+        a.m.remove(i);
+        assert!(a.m.lane_in("v(a)", 0).is_some());
+        assert!(a.m.lane_in("v(a)", 2).is_some());
     }
 
     #[test]

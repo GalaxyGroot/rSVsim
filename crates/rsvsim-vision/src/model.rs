@@ -9,6 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::window::{NameWidths, PerWindow};
 use rsvsim_wave::{
     Sig, Source, Val, Zs,
     analysis::{self, Level, Marker},
@@ -292,7 +293,7 @@ impl Plots {
 }
 
 /// What a session file holds.
-#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<PathBuf>,
@@ -311,10 +312,43 @@ pub struct Session {
     /// How many windows, when more than one.
     #[serde(default, skip_serializing_if = "is_first")]
     pub windows: usize,
+    /// The framed window.
+    #[serde(default, skip_serializing_if = "is_first")]
+    pub active: usize,
     #[serde(default, skip_serializing_if = "Plots::is_auto")]
     pub plots: Plots,
+    #[serde(default, skip_serializing_if = "NameWidths::is_default")]
+    pub name_widths: NameWidths,
+    /// Of each window, when there are more than one (else `view`, the
+    /// cursors and `plots`).
+    #[serde(default, rename = "window", skip_serializing_if = "Vec::is_empty")]
+    pub panes: Vec<Pane>,
     #[serde(default, rename = "lane")]
     pub lanes: Vec<LaneCfg>,
+}
+
+/// A window's zoom, cursors and way of drawing in a session.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Pane {
+    /// None: the whole run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<View>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor_a: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor_b: Option<f64>,
+    #[serde(default, skip_serializing_if = "Plots::is_auto")]
+    pub plots: Plots,
+}
+
+/// What each window has of its own.
+#[derive(Clone, Debug)]
+pub struct Look {
+    view: View,
+    cursor_a: Option<Zs>,
+    cursor_b: Option<Zs>,
+    plots: Plots,
+    history: History<View>,
 }
 
 /// The second file and what differs from it.
@@ -376,8 +410,13 @@ pub struct Model {
     pub view: View,
     pub lanes: Vec<LaneCfg>,
     pub sigs: HashMap<String, Sig>,
+    // `view`, the cursors, `plots` and `history` are those of the framed
+    // window (while drawing: of that window); `looks` has the others'
     pub cursor_a: Option<Zs>,
     pub cursor_b: Option<Zs>,
+    /// Views to go back to.
+    pub history: History<View>,
+    pub looks: PerWindow<Look>,
     /// The lane that keyboard commands (next edge, radix) act on.
     pub selected: Option<usize>,
     /// Zs per unit for CSV files without a unit (also bare log times).
@@ -396,6 +435,8 @@ pub struct Model {
     units: HashMap<String, String>,
     /// Lanes chosen together (Ctrl+click), in the order of the clicks.
     pub marked: Vec<String>,
+    /// Of the windows' name columns.
+    pub name_widths: NameWidths,
 }
 
 impl Model {
@@ -412,6 +453,8 @@ impl Model {
             sigs: HashMap::new(),
             cursor_a: None,
             cursor_b: None,
+            history: History::new(View::fit(1)),
+            looks: PerWindow::default(),
             selected: None,
             csv_unit: 1_000_000_000_000,
             glitches: HashMap::new(),
@@ -423,6 +466,7 @@ impl Model {
             plots: Plots::Auto,
             units: HashMap::new(),
             marked: Vec::new(),
+            name_widths: NameWidths::default(),
             source,
         }
     }
@@ -620,21 +664,31 @@ impl Model {
                 .into_iter()
                 .filter_map(|(t, l)| Some((t?, l.to_string())))
                 .collect();
-        self.export_range(self.view.from, self.view.to, width, &title, &marks)
+        self.export_range(
+            None,
+            (self.view.from, self.view.to),
+            width,
+            &title,
+            &marks,
+        )
     }
 
     /// The shown lanes from `from` to `to` (Zs, clipped to the run) as an
-    /// SVG plot `width` pixels wide, titled `title` (none when empty).
+    /// SVG plot `width` pixels wide, titled `title` (none when empty): of
+    /// `window`, or of all.
     pub fn export_range(
         &self,
-        from: f64,
-        to: f64,
+        window: Option<usize>,
+        (from, to): (f64, f64),
         width: u32,
         title: &str,
         cursors: &[(Zs, String)],
     ) -> Result<String, String> {
         let mut lanes: Vec<plot::Lane> = Vec::new();
-        for row in (0..self.windows).flat_map(|w| self.blocks(w)) {
+        for row in (0..self.windows)
+            .filter(|w| window.is_none_or(|x| x == *w))
+            .flat_map(|w| self.blocks(w))
+        {
             let mut units = Units::default();
             units.of(self.unit(&self.lanes[row[0]].name));
             let mut drawn = row.iter().filter_map(|i| {
@@ -815,30 +869,44 @@ impl Model {
         }
     }
 
-    /// Add signals (full names) as lanes; already shown ones are skipped.
+    /// Add signals (full names) as lanes to the framed window; ones already
+    /// shown there are skipped. Other windows can show the same signal.
     pub fn add(&mut self, names: &[String], group: Option<&str>) {
         self.add_styled(names, group, "auto");
     }
 
     /// Add lanes shown in `style`; a signal already shown in another style
-    /// gets a second lane (like `q` next to `q:analog`).
+    /// gets a second lane (like `q` next to `q:analog`). Returns how many
+    /// lanes are new.
     pub fn add_styled(
         &mut self,
         names: &[String],
         group: Option<&str>,
         style: &str,
-    ) {
+    ) -> usize {
         let new: Vec<String> = names
             .iter()
             .filter(|n| {
                 !self.lanes.iter().any(|l| {
                     &l.name == *n
+                        && l.window == self.active
                         && l.group.as_deref() == group
                         && l.style == style
                 })
             })
             .cloned()
             .collect();
+        self.push_lanes(new, group, style)
+    }
+
+    /// Add lanes, also of signals that are shown already.
+    fn push_lanes(
+        &mut self,
+        new: Vec<String>,
+        group: Option<&str>,
+        style: &str,
+    ) -> usize {
+        let before = self.lanes.len();
         let missing: Vec<String> = new
             .iter()
             .filter(|n| !self.sigs.contains_key(*n))
@@ -864,6 +932,14 @@ impl Model {
             }
         }
         self.sync_compare();
+        self.lanes.len() - before
+    }
+
+    /// The lane of signal `name` in window `w`.
+    pub fn lane_in(&self, name: &str, w: usize) -> Option<usize> {
+        self.lanes
+            .iter()
+            .position(|l| l.name == name && l.window == w)
     }
 
     /// Choose lane `i`; `more`: together with the ones chosen before.
@@ -1101,25 +1177,30 @@ impl Model {
 
     /// All analog lanes of each window in one panel, or each in its own.
     pub fn merge_all(&mut self, together: bool) {
-        for l in &mut self.lanes {
+        for w in 0..self.windows {
+            self.merge_in(w, together);
+        }
+    }
+
+    /// All analog lanes of window `w` in one panel, or each in its own.
+    pub fn merge_in(&mut self, w: usize, together: bool) {
+        for l in self.lanes.iter_mut().filter(|l| l.window == w) {
             l.panel = None;
         }
         if !together {
             return;
         }
-        for window in 0..self.windows {
-            let names: Vec<usize> = self
-                .blocks(window)
-                .into_iter()
-                .flatten()
-                .filter(|i| self.can_merge(*i))
-                .collect();
-            // merging moves a lane up, behind the ones already merged, so
-            // the lanes still to come keep their places
-            if let Some((first, rest)) = names.split_first() {
-                for i in rest {
-                    self.merge(*i, *first);
-                }
+        let names: Vec<usize> = self
+            .blocks(w)
+            .into_iter()
+            .flatten()
+            .filter(|i| self.can_merge(*i))
+            .collect();
+        // merging moves a lane up, behind the ones already merged, so the
+        // lanes still to come keep their places
+        if let Some((first, rest)) = names.split_first() {
+            for i in rest {
+                self.merge(*i, *first);
             }
         }
         self.selected = None;
@@ -1133,27 +1214,113 @@ impl Model {
         if self.windows < Self::MAX_WINDOWS {
             self.active = self.windows;
             self.windows += 1;
+            self.use_window(self.active);
         }
     }
 
-    /// Close window `w`; its lanes go to the one before it (or after the
-    /// first).
+    /// Close window `w` with its lanes; the others stay as they are.
     pub fn close_window(&mut self, w: usize) {
         if self.windows < 2 || w >= self.windows {
             return;
         }
-        let w = w.max(1);
-        let shift = self.new_panel();
-        for l in self.lanes.iter_mut().filter(|l| l.window >= w) {
-            if l.window == w {
-                // not into a panel of the same number there
-                l.panel = l.panel.map(|p| p.saturating_add(shift));
-            }
+        self.selected = self
+            .selected
+            .filter(|s| self.lanes.get(*s).is_some_and(|l| l.window != w))
+            .map(|s| {
+                let gone = self.lanes[..s].iter().filter(|l| l.window == w);
+                s - gone.count()
+            });
+        self.lanes.retain(|l| l.window != w);
+        for l in self.lanes.iter_mut().filter(|l| l.window > w) {
             l.window -= 1;
         }
+        self.name_widths.closed(w);
         self.windows -= 1;
-        if self.active >= w {
+        if self.active > w || self.active == self.windows {
             self.active -= 1;
+        }
+        let now = self.look();
+        let look = self.looks.closed(w, self.active, now);
+        self.set_look(look);
+    }
+
+    fn look(&self) -> Look {
+        Look {
+            view: self.view,
+            cursor_a: self.cursor_a,
+            cursor_b: self.cursor_b,
+            plots: self.plots,
+            history: self.history.clone(),
+        }
+    }
+
+    /// None: that of a new window, which shows the whole run.
+    fn set_look(&mut self, look: Option<Look>) {
+        let l = look.unwrap_or_else(|| Look {
+            view: self.fit(),
+            cursor_a: None,
+            cursor_b: None,
+            plots: Plots::default(),
+            history: History::new(self.fit()),
+        });
+        self.view = l.view;
+        (self.cursor_a, self.cursor_b) = (l.cursor_a, l.cursor_b);
+        self.plots = l.plots;
+        self.history = l.history;
+    }
+
+    /// Bring what window `w` has of its own to hand: `view`, the cursors,
+    /// `plots` and `history`.
+    pub fn use_window(&mut self, w: usize) {
+        if !self.looks.at_hand(w) || self.looks.shared {
+            let now = self.look();
+            let look = self.looks.go(w, now);
+            self.set_look(look);
+        }
+    }
+
+    /// Give every window the zoom, cursors and `plots` at hand.
+    pub fn same_windows(&mut self) {
+        let look = self.look();
+        let look = self.looks.set(vec![look; self.windows], self.active);
+        self.set_look(look);
+    }
+
+    /// The way window `w` draws its signals.
+    fn plots_of(&self, w: usize) -> Plots {
+        if self.looks.at_hand(w) {
+            self.plots
+        } else {
+            self.looks.get(w).map_or(Plots::default(), |l| l.plots)
+        }
+    }
+
+    fn pane(&self, w: usize) -> Pane {
+        let l = if self.looks.at_hand(w) {
+            self.look()
+        } else {
+            match self.looks.get(w) {
+                Some(l) => l.clone(),
+                None => return Pane::default(),
+            }
+        };
+        Pane {
+            view: (l.view != self.fit()).then_some(l.view),
+            cursor_a: l.cursor_a.map(|t| t as f64),
+            cursor_b: l.cursor_b.map(|t| t as f64),
+            plots: l.plots,
+        }
+    }
+
+    fn look_of(&self, p: &Pane) -> Look {
+        let time = |t: Option<f64>| t.map(|t| t.max(0.0).round() as Zs);
+        let view = p.view.unwrap_or_else(|| self.fit());
+        Look {
+            view,
+            cursor_a: time(p.cursor_a),
+            cursor_b: time(p.cursor_b),
+            plots: p.plots,
+            history: History::new(view),
         }
     }
 
@@ -1177,7 +1344,10 @@ impl Model {
     pub fn style(&self, i: usize) -> Style {
         let l = &self.lanes[i];
         match self.sigs.get(&l.name) {
-            Some(s) if self.plots == Plots::Analog && l.style == "auto" => {
+            Some(s)
+                if l.style == "auto"
+                    && self.plots_of(l.window) == Plots::Analog =>
+            {
                 // (a few changes tell; long all-x or text signals are rare)
                 let number =
                     s.changes.iter().take(100).any(|c| c.1.as_f64().is_some());
@@ -1252,7 +1422,14 @@ impl Model {
             compare: self.compare.as_ref().map(|c| c.path.clone()),
             log: self.log_path.clone(),
             windows: if self.windows > 1 { self.windows } else { 0 },
+            active: self.active,
             plots: self.plots,
+            name_widths: self.name_widths.clone(),
+            panes: if self.windows > 1 {
+                (0..self.windows).map(|w| self.pane(w)).collect()
+            } else {
+                Vec::new()
+            },
             lanes: self.lanes.clone(),
         }
     }
@@ -1266,6 +1443,7 @@ impl Model {
         self.windows = 1; // while the lanes are added
         self.active = 0;
         self.plots = s.plots;
+        self.name_widths = s.name_widths.clone();
         let mut problems = Vec::new();
         let mut missing = Vec::new();
         for l in &s.lanes {
@@ -1279,7 +1457,7 @@ impl Model {
                 missing.push(l.name.clone());
                 continue;
             } else {
-                self.add(std::slice::from_ref(&l.name), l.group.as_deref());
+                self.push_lanes(vec![l.name.clone()], None, "auto");
             }
             if let Some(last) = self.lanes.last_mut() {
                 last.style = l.style.clone();
@@ -1310,11 +1488,23 @@ impl Model {
         {
             problems.push(format!("log: {e}"));
         }
-        if let Some(v) = s.view {
-            self.view = v;
-        }
-        self.cursor_a = s.cursor_a.map(|t| t.max(0.0).round() as Zs);
-        self.cursor_b = s.cursor_b.map(|t| t.max(0.0).round() as Zs);
+        // an older session has one zoom and pair of cursors for all windows
+        let one = Pane {
+            view: s.view,
+            cursor_a: s.cursor_a,
+            cursor_b: s.cursor_b,
+            plots: s.plots,
+        };
+        let looks: Vec<Look> = (0..self.windows)
+            .map(|w| match s.panes.get(w) {
+                Some(p) => self.look_of(p),
+                None if s.panes.is_empty() => self.look_of(&one),
+                None => self.look_of(&Pane::default()),
+            })
+            .collect();
+        self.active = s.active.min(self.windows - 1);
+        let look = self.looks.set(looks, self.active);
+        self.set_look(look);
         problems
     }
 
@@ -1483,6 +1673,7 @@ mod tests {
         )
         .unwrap();
         Model::new(Source::Samples {
+            about: None,
             path: "t.csv".into(),
             sigs,
         })
@@ -1719,6 +1910,7 @@ mod tests {
         )
         .unwrap();
         let mut m = Model::new(Source::Samples {
+            about: None,
             path: "t.csv".into(),
             sigs,
         });
@@ -1794,9 +1986,11 @@ mod tests {
         assert_eq!((rows(&n, 0), rows(&n, 1)), ("ab".into(), "cd".into()));
         assert!(n.windows == 2 && n.plots == Plots::Digital);
         assert_eq!(n.size(&[2, 3]), 2.5);
-        // one window again: the panels stay apart
+        // a closed window takes its lanes along
+        n.selected = Some(2);
         n.close_window(0);
-        assert_eq!((rows(&n, 0), rows(&n, 1)), ("ab cd".into(), "".into()));
+        assert_eq!((rows(&n, 0), rows(&n, 1)), ("cd".into(), "".into()));
+        assert_eq!((n.windows, n.selected), (1, Some(0)));
     }
 
     #[test]
@@ -1804,6 +1998,7 @@ mod tests {
         let sigs =
             rsvsim_wave::csv::parse("time_ns,a\n90,0\n100,1\n", NS).unwrap();
         let m = Model::new(Source::Samples {
+            about: None,
             path: "t.csv".into(),
             sigs,
         });
@@ -1846,7 +2041,7 @@ mod tests {
             |m: &Model| (0..m.windows).map(|w| rows(m, w)).collect::<Vec<_>>();
         assert_eq!(all(&m), ["a b", "d", "d c"]);
         m.close_window(1);
-        assert_eq!(all(&m), ["a b d", "d c"]);
+        assert_eq!(all(&m), ["a b", "d c"]);
         assert_eq!(m.active, 1);
         m.close_window(0);
         assert_eq!(all(&m).len(), 1);

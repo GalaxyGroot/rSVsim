@@ -23,6 +23,8 @@ pub enum Source {
     Samples {
         path: std::path::PathBuf,
         sigs: Vec<Sig>,
+        /// The analysis and when it ran (ngspice raw files).
+        about: Option<String>,
     },
 }
 
@@ -38,11 +40,16 @@ impl Source {
             "csv" => Source::Samples {
                 path: path.to_path_buf(),
                 sigs: csv::read(path, csv_unit)?,
+                about: None,
             },
-            "raw" => Source::Samples {
-                path: path.to_path_buf(),
-                sigs: raw::read_transient(path)?,
-            },
+            "raw" => {
+                let (sigs, about) = raw::read_transient(path)?;
+                Source::Samples {
+                    path: path.to_path_buf(),
+                    sigs,
+                    about: Some(about),
+                }
+            }
             _ => Source::Trace(Box::new(Trace::open(path)?)),
         })
     }
@@ -51,6 +58,14 @@ impl Source {
         match self {
             Source::Trace(t) => &t.path,
             Source::Samples { path, .. } => path,
+        }
+    }
+
+    /// A heading for the plot, if the file tells what it holds.
+    pub fn about(&self) -> Option<&str> {
+        match self {
+            Source::Trace(_) => None,
+            Source::Samples { about, .. } => about.as_deref(),
         }
     }
 

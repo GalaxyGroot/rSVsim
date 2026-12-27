@@ -58,6 +58,8 @@ pub struct XyPlot {
     pub title: String,
     /// `AC Analysis`, `DC transfer characteristic`, ...
     pub analysis: String,
+    /// The analysis and when it ran, as a heading.
+    pub about: String,
     pub x_name: String,
     pub x_unit: String,
     pub log_x: bool,
@@ -232,6 +234,7 @@ impl XyPlot {
                 .trim_end_matches(['*', ' '])
                 .to_string(),
             analysis: p.name.clone(),
+            about: p.about(),
             x_name: display_name(&x_name),
             x_unit: unit_of(&x_kind).to_string(),
             log_x,
@@ -865,6 +868,14 @@ pub fn pick<'a>(
     };
     match want {
         Some(w) => {
+            // a number: that analysis of the file, from 1
+            if let Some(p) = w
+                .parse::<usize>()
+                .ok()
+                .and_then(|n| plots.get(n.checked_sub(1)?))
+            {
+                return Ok(p);
+            }
             let w = w.to_ascii_lowercase();
             let key = match w.as_str() {
                 "tran" | "transient" => "transient",
@@ -909,6 +920,7 @@ mod tests {
         }
         RawPlot {
             title: "rc".into(),
+            date: String::new(),
             name: "AC Analysis".into(),
             complex: true,
             vars: vec![
@@ -932,6 +944,7 @@ mod tests {
         }
         RawPlot {
             title: "dc".into(),
+            date: String::new(),
             name: "DC transfer characteristic".into(),
             complex: false,
             vars: vec![

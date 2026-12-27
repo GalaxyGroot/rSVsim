@@ -203,3 +203,19 @@ fn ac_export_shows_cursors() {
     assert_eq!(svg.matches("class=\"cursor\"").count(), 4, "{svg}");
     assert!(svg.contains("B/A = 10"), "{svg}");
 }
+
+#[test]
+fn an_analysis_is_picked_by_number() {
+    let d = tempfile::tempdir().unwrap();
+    fs::write(d.path().join("m.raw"), format!("{AC}{}", dc())).unwrap();
+    for (n, name) in [("1", "AC Analysis"), ("2", "DC transfer characteristic")]
+    {
+        let (ok, v, err) =
+            vision(&["m.raw", "--analysis", n, "--check"], d.path());
+        assert!(ok, "{err}");
+        assert_eq!(v["analysis"], name);
+    }
+    let (ok, _, err) =
+        vision(&["m.raw", "--analysis", "3", "--check"], d.path());
+    assert!(!ok && err.contains("found"), "{err}");
+}

@@ -18,6 +18,7 @@ mod model;
 mod native_menu;
 mod overview;
 mod settings;
+mod tabs;
 mod theme;
 mod window;
 mod xyview;
@@ -35,8 +36,9 @@ use rsvsim_wave::{Source, csv::unit_zs, plot::resolve_specs};
 )]
 struct Args {
     /// The .vcd, .fst, .csv or ngspice .raw file (without it: File ▸
-    /// Open… in the window).
-    file: Option<PathBuf>,
+    /// Open… in the window). More files are listed in the window.
+    #[arg(value_name = "FILE")]
+    files: Vec<PathBuf>,
     /// Signals to show at start (any end of a name, `scope.*`, `:hex`/`:dec`/
     /// `:bin`/`:analog`/`:digital`), repeatable.
     #[arg(long = "add", value_name = "SIGNAL")]
@@ -82,7 +84,7 @@ struct Args {
     analysis: Option<String>,
     /// Live debugging: run the debugger command given after `--` (normally
     /// `rsvsim debug --machine ...`, which `rsvsim debug --gui` starts).
-    #[arg(long, conflicts_with = "file")]
+    #[arg(long, conflicts_with = "files")]
     live: bool,
     /// A debugger command to run first with --live (`step 5`, `b q==3`,
     /// `continue`), repeatable; --check/--screenshot run after them.
@@ -137,40 +139,49 @@ fn run() -> Result<(), String> {
     if a.live {
         return run_live(&a);
     }
-    let file = match a.file.clone() {
-        Some(f) => f,
+    let (file, others) = match a.files.split_first() {
+        Some((f, others)) => (f.clone(), others),
         // started from Finder, the Dock or Explorer (the .app, the .exe)
         None if !needs_file(&a) => return run_empty(&a),
         None => return Err("give a waveform file".into()),
     };
-    // DC/AC analyses of raw files: the sweep view (xyview.rs)
-    if let Some(plot) = xyview::xy_for(&file, a.analysis.as_deref())? {
-        return xyview::run(
-            plot,
-            xyview::Opts {
+    let csv_unit = unit_zs(&a.time_unit).ok_or_else(|| {
+        format!("--time-unit {}: use s, ms, us, ns, ps or fs", a.time_unit)
+    })?;
+    let (loaded, data) = tabs::load(&file, a.analysis.as_deref(), csv_unit)?;
+    let source = match loaded {
+        tabs::Loaded::Time(source) => source,
+        // DC/AC analyses of raw files: the sweep view (xyview.rs)
+        tabs::Loaded::Sweep(plot) => {
+            let opts = xyview::Opts {
                 file: &file,
                 add: &a.add,
                 cursors: a.cursors.as_deref(),
                 check: a.check,
                 export: a.export.as_deref(),
-                screenshot: a.screenshot.clone(),
-                size: &a.size,
-                help: a.help_window,
-                settings: settings(&a)?,
+                session: a.session.as_deref(),
                 merge: a.merge,
                 windows: a.windows,
-            },
-        );
-    }
-    let csv_unit = unit_zs(&a.time_unit).ok_or_else(|| {
-        format!("--time-unit {}: use s, ms, us, ns, ps or fs", a.time_unit)
-    })?;
-    let source = Source::open(&file, csv_unit)?;
+            };
+            let Some(mut app) = xyview::start(*plot, opts)? else {
+                return Ok(());
+            };
+            app.settings = settings(&a)?;
+            app.shot =
+                app::Shot::new(a.screenshot.clone(), a.shot_window.clone());
+            app.help_open = a.help_window;
+            app.export.open = a.export_window;
+            let view = tabs::View::Sweep(Box::new(app));
+            let mut shell = tabs::Shell::new(view, Some(data), csv_unit);
+            shell.list_files(others);
+            return open_window(&a, shell);
+        }
+    };
     let mut m = model::Model::new(source);
     m.csv_unit = csv_unit;
     let mut messages = Vec::new();
     let session = a.session.clone().or_else(|| {
-        let p = model::session_path(&file);
+        let p = tabs::session_file(&data);
         p.is_file().then_some(p)
     });
     if let Some(p) = &session {
@@ -220,6 +231,9 @@ fn run() -> Result<(), String> {
             l.window = i % m.windows;
         }
     }
+    if a.cursors.is_some() {
+        m.same_windows();
+    }
     if a.merge {
         m.merge_all(true);
     }
@@ -260,11 +274,6 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     size(&a)?;
-    let title = format!(
-        "rsvsim vision — {}",
-        file.file_name()
-            .map_or_else(String::new, |f| f.to_string_lossy().into_owned())
-    );
     let start = app::Start {
         screenshot: a.screenshot.clone(),
         messages,
@@ -280,7 +289,10 @@ fn run() -> Result<(), String> {
         app.calc.text.clone_from(f);
         app.calc.run(&mut app.m, f);
     }
-    open_window(&title, &a, app)
+    let view = tabs::View::Time(Box::new(app));
+    let mut shell = tabs::Shell::new(view, Some(data), csv_unit);
+    shell.list_files(others);
+    open_window(&a, shell)
 }
 
 /// Options that say something about the file.
@@ -301,6 +313,7 @@ fn needs_file(a: &Args) -> bool {
 fn run_empty(a: &Args) -> Result<(), String> {
     size(a)?;
     let mut m = model::Model::new(Source::Samples {
+        about: None,
         path: PathBuf::new(),
         sigs: Vec::new(),
     });
@@ -315,7 +328,9 @@ fn run_empty(a: &Args) -> Result<(), String> {
         pop: a.pop.clone(),
         settings: settings(a)?,
     };
-    open_window("rsvsim vision", a, app::App::new(m, start))
+    let csv_unit = m.csv_unit;
+    let view = tabs::View::Time(Box::new(app::App::new(m, start)));
+    open_window(a, tabs::Shell::new(view, None, csv_unit))
 }
 
 /// `--live`: start the debugger, run `--run` commands, then show the window
@@ -330,6 +345,7 @@ fn run_live(a: &Args) -> Result<(), String> {
     live.settle();
     let st = &live.state;
     let source = Source::Samples {
+        about: None,
         path: PathBuf::from(format!("{} (live)", st.top)),
         sigs: st.hist.clone(),
     };
@@ -368,6 +384,7 @@ fn run_live(a: &Args) -> Result<(), String> {
         lv.set_tab(t)?;
     }
     m.view = liveview::follow_view(m.end);
+    m.looks.shared = true;
     m.cursor_a = Some(lv.now());
     if a.check {
         let st = &lv.live.state;
@@ -397,7 +414,6 @@ fn run_live(a: &Args) -> Result<(), String> {
         );
         return Ok(());
     }
-    let title = format!("rsvsim vision — debug {}", lv.live.state.top);
     let start = app::Start {
         screenshot: a.screenshot.clone(),
         messages: Vec::new(),
@@ -408,7 +424,7 @@ fn run_live(a: &Args) -> Result<(), String> {
     };
     let mut app = app::App::new(m, start);
     app.live = Some(lv);
-    open_window(&title, a, app)
+    open_window(a, tabs::Shell::live(tabs::View::Time(Box::new(app))))
 }
 
 /// Window size from `--size`.
@@ -458,7 +474,9 @@ pub fn viewport(title: &str, w: f32, h: f32) -> eframe::egui::ViewportBuilder {
     }
 }
 
-fn open_window(title: &str, a: &Args, app: app::App) -> Result<(), String> {
+fn open_window(a: &Args, mut shell: tabs::Shell) -> Result<(), String> {
+    let title = shell.window_title();
+    let title = title.as_str();
     let (w, h) = size(a)?;
     let options = eframe::NativeOptions {
         viewport: viewport(title, w, h),
@@ -472,8 +490,8 @@ fn open_window(title: &str, a: &Args, app: app::App) -> Result<(), String> {
         options,
         Box::new(move |cc| {
             theme::fonts(&cc.egui_ctx);
-            app.settings.frame(&cc.egui_ctx);
-            Ok(Box::new(Wrapper { app, result: r2 }))
+            shell.chrome().settings.frame(&cc.egui_ctx);
+            Ok(Box::new(Wrapper { shell, result: r2 }))
         }),
     )
     .map_err(|e| format!("can't open the window: {e}"))?;
@@ -492,7 +510,7 @@ fn open_window(title: &str, a: &Args, app: app::App) -> Result<(), String> {
 
 /// Passes the screenshot result out of the window.
 struct Wrapper {
-    app: app::App,
+    shell: tabs::Shell,
     result: std::sync::Arc<std::sync::Mutex<Option<Result<PathBuf, String>>>>,
 }
 
@@ -500,10 +518,10 @@ impl eframe::App for Wrapper {
     fn update(
         &mut self,
         ctx: &eframe::egui::Context,
-        frame: &mut eframe::Frame,
+        _frame: &mut eframe::Frame,
     ) {
-        self.app.update(ctx, frame);
-        if let Some(r) = self.app.shot.result.take()
+        self.shell.frame(ctx);
+        if let Some(r) = self.shell.chrome().shot.result.take()
             && let Ok(mut g) = self.result.lock()
         {
             *g = Some(r);

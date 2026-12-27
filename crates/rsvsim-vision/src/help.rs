@@ -58,6 +58,11 @@ pub const KEYS: Section = Section {
         ("Shift + N / P", "The same for cursor B"),
         ("Delete", "Remove the selected lane"),
         ("Ctrl/⌘ O", "Open a file"),
+        ("Ctrl/⌘ W", "Close the tab"),
+        (
+            "Ctrl + Tab, Ctrl + PageDown",
+            "Next tab (Shift + Tab, PageUp: back)",
+        ),
         ("Ctrl/⌘ S", "Save the session"),
         ("Ctrl/⌘ ,", "Settings: theme and icon colour"),
         ("Ctrl/⌘ Q", "Quit"),
@@ -102,7 +107,7 @@ pub const LANES: Section = Section {
         ),
         (
             "+ Window",
-            "Another window with the same time axis; new signals go to the framed one, its cross closes it",
+            "Another window with its own zoom, cursors and signals. Click a window to frame it: the toolbar, the menus and new signals are for the framed one; its cross closes it",
         ),
         ("Name column", "Each lane's value at cursor A"),
         ("Status bar", "A, B, Δt and 1/Δt"),
@@ -114,7 +119,19 @@ pub const FILES: Section = Section {
     rows: &[
         (
             "File > Open…",
-            "A VCD, FST, CSV or ngspice raw file (DC/AC opens in its own window)",
+            "VCD, FST, CSV or ngspice raw files, each in a tab of its own",
+        ),
+        (
+            "+ Add files, or drop them on the window",
+            "Lists files without showing them; click a file or one of its analyses to show it in a tab",
+        ),
+        (
+            "File in the list: right-click",
+            "Reload it after another simulation (the tabs keep their layout), or remove it",
+        ),
+        (
+            "Tab: right-click",
+            "Open it in a separate window too, to compare two side by side; reload; close",
         ),
         (
             "File > Save session",
@@ -378,6 +395,10 @@ pub fn about_window(
 
 /// File ▸ Open…: a waveform file.
 pub fn pick_waveform(start: Option<&Path>) -> Option<PathBuf> {
+    waveforms(start).pick_file()
+}
+
+fn waveforms(start: Option<&Path>) -> rfd::FileDialog {
     let mut d = rfd::FileDialog::new()
         .set_title("Open a waveform")
         .add_filter("Waveforms", &["vcd", "fst", "csv", "raw"])
@@ -385,7 +406,12 @@ pub fn pick_waveform(start: Option<&Path>) -> Option<PathBuf> {
     if let Some(dir) = start.and_then(Path::parent) {
         d = d.set_directory(dir);
     }
-    d.pick_file()
+    d
+}
+
+/// Several waveform files.
+pub fn pick_waveforms(start: Option<&Path>) -> Vec<PathBuf> {
+    waveforms(start).pick_files().unwrap_or_default()
 }
 
 /// A file of any kind (compare with, log, session).
@@ -416,14 +442,21 @@ pub fn save_png_as(start: Option<&Path>) -> Option<PathBuf> {
     d.save_file()
 }
 
-/// Open `path` in a new rsvsim-vision window (DC/AC files from the time
-/// view, any file from the sweep view).
-pub fn open_in_new_window(path: &Path) -> Result<(), String> {
+/// Open `path` (analysis `plot` of a raw file) in a new rsvsim-vision window
+/// that starts with the layout in the file `session`.
+pub fn open_in_new_window(
+    path: &Path,
+    plot: Option<usize>,
+    session: &Path,
+) -> Result<(), String> {
     let me = std::env::current_exe()
         .map_err(|e| format!("can't find rsvsim-vision: {e}"))?;
-    std::process::Command::new(me)
-        .arg(path)
-        .spawn()
+    let mut c = std::process::Command::new(me);
+    c.arg(path).arg("--session").arg(session);
+    if let Some(i) = plot {
+        c.arg("--analysis").arg((i + 1).to_string());
+    }
+    c.spawn()
         .map(|_| ())
         .map_err(|e| format!("can't open a new window: {e}"))
 }

@@ -317,6 +317,39 @@ pub fn empty_cell(ui: &egui::Ui, cell: egui::Rect) {
     );
 }
 
+/// The height of the heading above the plots.
+pub const HEADING_H: f32 = 24.0;
+
+/// Which analysis the plots of a window show and when it ran, at the right of a line
+/// above them. Returns the room below; all of `rect` without a heading.
+pub fn heading(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    text: Option<&str>,
+    windows: usize,
+) -> egui::Rect {
+    let Some(text) = text else { return rect };
+    let (line, rest) = rect.split_top_bottom_at_y(rect.top() + HEADING_H);
+    // left of the close button
+    let right = if windows > 1 { 28.0 } else { 12.0 };
+    let c = crate::theme::p();
+    let painter = ui.painter_at(line);
+    painter.rect_filled(line, egui::CornerRadius::ZERO, c.bg);
+    painter.text(
+        line.right_center() - egui::vec2(right, 0.0),
+        egui::Align2::RIGHT_CENTER,
+        text,
+        egui::FontId::proportional(13.0),
+        c.text,
+    );
+    painter.hline(
+        line.x_range(),
+        line.bottom() - 0.5,
+        egui::Stroke::new(1.0_f32, c.row_line),
+    );
+    rest
+}
+
 /// The cross in a window's corner. Returns whether it was clicked.
 pub fn close_button(ui: &egui::Ui, id: egui::Id, window: egui::Rect) -> bool {
     let r = egui::Rect::from_min_size(
@@ -325,7 +358,7 @@ pub fn close_button(ui: &egui::Ui, id: egui::Id, window: egui::Rect) -> bool {
     );
     let resp = ui
         .interact(r, id, egui::Sense::click())
-        .on_hover_text("Close this window (its signals move to the next one)");
+        .on_hover_text("Close this window");
     let p = crate::theme::p();
     if resp.hovered() {
         ui.painter()
@@ -390,6 +423,131 @@ pub enum Divider {
     Done,
     /// Double-clicked: as wide as the names need.
     Fit,
+}
+
+/// What each window has of its own: zoom, cursors and so on. A view has the
+/// state of one window at hand (the framed one, or the one being drawn); this
+/// keeps the others'.
+#[derive(Clone, Debug)]
+pub struct PerWindow<S> {
+    /// The window whose state is at hand.
+    at: usize,
+    kept: Vec<Option<S>>,
+    /// All windows have the same state (debugging: they follow the run).
+    pub shared: bool,
+}
+
+impl<S> Default for PerWindow<S> {
+    fn default() -> Self {
+        PerWindow {
+            at: 0,
+            kept: Vec::new(),
+            shared: false,
+        }
+    }
+}
+
+impl<S: Clone> PerWindow<S> {
+    fn keep(&mut self, now: S) {
+        if self.kept.len() <= self.at {
+            self.kept.resize(self.at + 1, None);
+        }
+        self.kept[self.at] = Some(now);
+    }
+
+    fn take(&mut self, w: usize) -> Option<S> {
+        self.at = w;
+        self.kept.get_mut(w).and_then(Option::take)
+    }
+
+    /// Whether the state of window `w` is the one at hand.
+    pub fn at_hand(&self, w: usize) -> bool {
+        self.shared || w == self.at
+    }
+
+    /// Put `now` away and take the state of window `w`; none: a new window.
+    pub fn go(&mut self, w: usize, now: S) -> Option<S> {
+        if self.shared {
+            self.at = w;
+            return Some(now);
+        }
+        self.keep(now);
+        self.take(w)
+    }
+
+    /// Window `w` was closed: the state of window `active`, as [`Self::go`].
+    pub fn closed(&mut self, w: usize, active: usize, now: S) -> Option<S> {
+        if self.shared {
+            self.at = active;
+            return Some(now);
+        }
+        self.keep(now);
+        if w < self.kept.len() {
+            self.kept.remove(w);
+        }
+        self.take(active)
+    }
+
+    /// The state of a window that is not at hand.
+    pub fn get(&self, w: usize) -> Option<&S> {
+        self.kept.get(w).and_then(Option::as_ref)
+    }
+
+    /// Replace them all; returns that of window `at`.
+    pub fn set(&mut self, all: Vec<S>, at: usize) -> Option<S> {
+        self.kept = all.into_iter().map(Some).collect();
+        self.take(at)
+    }
+}
+
+/// The width of the name column of each window (0: what the names need).
+/// Windows beyond the list have the width in the settings.
+#[derive(
+    Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize,
+)]
+#[serde(transparent)]
+pub struct NameWidths(Vec<u16>);
+
+impl NameWidths {
+    pub fn is_default(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The chosen width of window `w`; none: what the names need.
+    pub fn get(&self, w: usize, default: Option<u16>) -> Option<u16> {
+        match self.0.get(w) {
+            Some(0) => None,
+            Some(width) => Some(*width),
+            None => default,
+        }
+    }
+
+    /// The line of window `w` of `windows` was moved. The settings keep the
+    /// width for new windows; the other windows stay as they are.
+    pub fn moved(
+        &mut self,
+        w: usize,
+        windows: usize,
+        d: Divider,
+        settings: &mut crate::settings::Settings,
+    ) {
+        if self.0.len() < windows {
+            self.0.resize(windows, settings.prefs.names.unwrap_or(0));
+        }
+        settings.names_moved(d);
+        if d != Divider::Done
+            && let Some(width) = self.0.get_mut(w)
+        {
+            *width = settings.prefs.names.unwrap_or(0);
+        }
+    }
+
+    /// Window `w` was closed.
+    pub fn closed(&mut self, w: usize) {
+        if w < self.0.len() {
+            self.0.remove(w);
+        }
+    }
 }
 
 /// The line right of the names (`width` wide) in `area`, which can be

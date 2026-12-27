@@ -1,12 +1,13 @@
-//! The overview in the toolbar: one signal over the whole run, with the
-//! visible part framed. Dragging an edge of the frame changes one end of the
-//! time range, dragging the frame moves it.
+//! The overview in the toolbar: one signal over the whole run or sweep, with
+//! the visible part framed. Dragging an edge of the frame changes one end of
+//! the range, dragging the frame moves it.
 
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Shape, Stroke,
     StrokeKind,
 };
 use rsvsim_wave::plot::{self, Style};
+use rsvsim_wave::xy::Curve;
 
 use crate::model::{Model, View};
 use crate::theme::p;
@@ -40,9 +41,55 @@ struct Key {
 #[derive(Default)]
 pub struct Overview {
     grip: Option<Grip>,
-    /// The curve, kept until the signal or the size changes: x in points
+    /// The curves, kept until the signal or the size changes: x in points
     /// from the left, y from 0 (lowest value) to 1.
-    curve: Option<(Key, Vec<Pos2>)>,
+    curves: Option<(Key, Vec<Vec<Pos2>>)>,
+}
+
+/// The x axis: time, or a sweep's axis (log10 of the frequency).
+pub struct Axis {
+    pub full: (f64, f64),
+    /// The visible part.
+    pub view: (f64, f64),
+    pub cursors: [Option<f64>; 2],
+}
+
+/// Where the overview goes in what is left of a toolbar's row, at the right.
+pub fn place(ui: &egui::Ui) -> Option<Rect> {
+    let room = ui.available_rect_before_wrap();
+    let w = (room.width() - 8.0).min(MAX_W);
+    let right = room.right() - 4.0;
+    (w >= MIN_W).then(|| {
+        Rect::from_x_y_ranges(right - w..=right, ui.min_rect().y_range())
+    })
+}
+
+/// Curves in axis units as they are kept: one height for all of them.
+fn scaled(
+    curves: &[Vec<(f64, f64)>],
+    full: (f64, f64),
+    w: f32,
+) -> Vec<Vec<Pos2>> {
+    let ok = |q: &&(f64, f64)| q.0.is_finite() && q.1.is_finite();
+    let (lo, hi) = curves
+        .iter()
+        .flatten()
+        .filter(ok)
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), (_, v)| {
+            (a.min(*v), b.max(*v))
+        });
+    curves
+        .iter()
+        .map(|c| {
+            let pts = c.iter().filter(ok).map(|(x, v)| {
+                // a constant goes through the middle
+                let y = if hi > lo { (v - lo) / (hi - lo) } else { 0.5 };
+                let x = (x - full.0) / (full.1 - full.0);
+                Pos2::new(x as f32 * w, y as f32)
+            });
+            crate::app::thin(pts.collect())
+        })
+        .collect()
 }
 
 /// What is taken at `x` when the frame is `x0..x1`; nothing beside it.
@@ -61,9 +108,68 @@ fn grip_at(x: f32, x0: f32, x1: f32) -> Option<Grip> {
 }
 
 impl Overview {
+    /// The time view's.
     pub fn show(&mut self, ui: &egui::Ui, rect: Rect, m: &mut Model) {
         let full = m.fit();
-        let end = m.end;
+        let color = self.time_curve(m, full, rect.width());
+        let axis = Axis {
+            full: (full.from, full.to),
+            view: (m.view.from, m.view.to),
+            cursors: [m.cursor_a, m.cursor_b].map(|c| c.map(|t| t as f64)),
+        };
+        let shown = axis.view;
+        let (from, to) = self.frame(ui, rect, axis, &|_| color);
+        if (from, to) != shown {
+            m.view = View { from, to };
+        }
+    }
+
+    /// A DC/AC plot's: the curves of signal `name`, `x` giving a value's
+    /// place on the axis. Returns the range to show.
+    pub fn show_sweep(
+        &mut self,
+        ui: &egui::Ui,
+        rect: Rect,
+        name: &str,
+        curves: &[Curve],
+        x: &dyn Fn(f64) -> f64,
+        axis: Axis,
+    ) -> (f64, f64) {
+        let first = curves.first().map(|c| &c.points);
+        let key = Key {
+            name: name.to_string(),
+            data: first.map_or(0, |c| c.as_ptr() as usize),
+            len: first.map_or(0, Vec::len),
+            from: axis.full.0,
+            to: axis.full.1,
+            width: rect.width() as u32,
+        };
+        if self.curves.as_ref().is_none_or(|(k, _)| *k != key) {
+            let curves: Vec<Vec<(f64, f64)>> = curves
+                .iter()
+                .map(|c| c.points.iter().map(|q| (x(q.0), q.1)).collect())
+                .collect();
+            let c = scaled(&curves, axis.full, rect.width());
+            self.curves = Some((key, c));
+        }
+        self.frame(ui, rect, axis, &|i| p().curves[i % p().curves.len()])
+    }
+
+    /// The curves with the frame, which the mouse changes; returns the range
+    /// it chooses. `color`: of each curve.
+    fn frame(
+        &mut self,
+        ui: &egui::Ui,
+        rect: Rect,
+        axis: Axis,
+        color: &dyn Fn(usize) -> Color32,
+    ) -> (f64, f64) {
+        let Axis {
+            full,
+            mut view,
+            cursors,
+        } = axis;
+        let span = full.1 - full.0;
         let resp = ui.interact(
             rect,
             ui.id().with("overview"),
@@ -71,11 +177,12 @@ impl Overview {
         );
         let w = rect.width();
         let x_of = |t: f64| {
-            full.t_to_x(t, rect.left(), w)
-                .clamp(rect.left(), rect.right())
+            let f = ((t - full.0) / span).clamp(0.0, 1.0);
+            rect.left() + f as f32 * w
         };
         let t_of = |x: f32| {
-            full.x_to_t(x.clamp(rect.left(), rect.right()), rect.left(), w)
+            let f = ((x - rect.left()) / w).clamp(0.0, 1.0);
+            full.0 + f64::from(f) * span
         };
         let (pressed, down) = ui
             .input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down()));
@@ -84,41 +191,34 @@ impl Overview {
             self.grip = None;
         }
         if resp.double_clicked() {
-            m.view = full;
+            view = full;
             self.grip = None;
         } else if let Some(pos) = pos.filter(|_| down) {
-            let v = m.view;
+            let v = view;
+            let shown = v.1 - v.0;
             let t = t_of(pos.x);
             if pressed {
-                self.grip =
-                    Some(match grip_at(pos.x, x_of(v.from), x_of(v.to)) {
-                        Some(Grip::Frame(_)) => Grip::Frame(t - v.from),
-                        Some(g) => g,
-                        // beside the frame: it comes to the mouse
-                        None => Grip::Frame(v.span() / 2.0),
-                    });
+                self.grip = Some(match grip_at(pos.x, x_of(v.0), x_of(v.1)) {
+                    Some(Grip::Frame(_)) => Grip::Frame(t - v.0),
+                    Some(g) => g,
+                    // beside the frame: it comes to the mouse
+                    None => Grip::Frame(shown / 2.0),
+                });
             }
             // the edges stay two points apart
-            let least = (full.span() * 2.0 / f64::from(w)).min(v.span());
+            let least = (span * 2.0 / f64::from(w)).min(shown);
             match self.grip {
-                Some(Grip::From) => {
-                    m.view.show(t.min(v.to - least), v.to, end);
-                }
-                Some(Grip::To) => {
-                    m.view.show(v.from, t.max(v.from + least), end);
-                }
+                Some(Grip::From) => view.0 = t.min(v.1 - least),
+                Some(Grip::To) => view.1 = t.max(v.0 + least),
                 Some(Grip::Frame(held)) => {
-                    let a = (t - held).min(full.to - v.span()).max(full.from);
-                    m.view = View {
-                        from: a,
-                        to: a + v.span(),
-                    };
+                    let a = (t - held).min(full.1 - shown).max(full.0);
+                    view = (a, a + shown);
                 }
                 None => {}
             }
         }
 
-        let (x0, x1) = (x_of(m.view.from), x_of(m.view.to));
+        let (x0, x1) = (x_of(view.0), x_of(view.1));
         let x1 = x1.max(x0 + 2.0).min(rect.right());
         let x0 = x0.min(x1 - 2.0);
         let hover = resp.hover_pos().and_then(|h| grip_at(h.x, x0, x1));
@@ -134,25 +234,20 @@ impl Overview {
         painter.rect_filled(rect, CornerRadius::ZERO, p().ruler);
         let frame = Rect::from_x_y_ranges(x0..=x1, rect.y_range());
         painter.rect_filled(frame, CornerRadius::ZERO, p().bg);
-        if let Some((pts, color)) = self.points(m, full, w) {
+        for (i, pts) in self.curves.iter().flat_map(|c| &c.1).enumerate() {
             let (top, high) = (rect.top() + 3.0, rect.height() - 6.0);
             let at = |q: &Pos2| {
                 Pos2::new(rect.left() + q.x, top + (1.0 - q.y) * high)
             };
             painter.add(Shape::line(
                 pts.iter().map(at).collect(),
-                Stroke::new(1.0_f32, color),
+                Stroke::new(1.0_f32, color(i)),
             ));
         }
-        for (cursor, c) in
-            [(m.cursor_a, p().cursor_a), (m.cursor_b, p().cursor_b)]
+        for (cursor, c) in cursors.into_iter().zip([p().cursor_a, p().cursor_b])
         {
             if let Some(t) = cursor {
-                painter.vline(
-                    x_of(t as f64),
-                    rect.y_range(),
-                    Stroke::new(1.0_f32, c),
-                );
+                painter.vline(x_of(t), rect.y_range(), Stroke::new(1.0_f32, c));
             }
         }
         painter.rect_stroke(
@@ -173,25 +268,33 @@ impl Overview {
         }
         if !down {
             resp.on_hover_text(
-                "The whole run. Drag the edges of the frame to choose the \
+                "The whole range. Drag the edges of the frame to choose the \
                  part you see, or the frame to move it; double-click shows \
                  everything",
             );
         }
+        view
     }
 
-    /// The selected signal's curve, else the first analog one's, else the
-    /// first lane's.
-    fn points(
+    /// Of the framed window: the selected signal's curve, else the first analog one's, else the
+    /// first lane's. Returns its colour.
+    fn time_curve(&mut self, m: &Model, full: View, w: f32) -> Color32 {
+        self.time_points(m, full, w).unwrap_or_else(|| {
+            self.curves = None;
+            p().dim
+        })
+    }
+
+    fn time_points(
         &mut self,
         m: &Model,
         full: View,
         w: f32,
-    ) -> Option<(&[Pos2], Color32)> {
+    ) -> Option<Color32> {
         let has = |i: &usize| {
-            m.lanes
-                .get(*i)
-                .is_some_and(|l| m.sigs.contains_key(&l.name))
+            m.lanes.get(*i).is_some_and(|l| {
+                l.window == m.active && m.sigs.contains_key(&l.name)
+            })
         };
         let i = m
             .selected
@@ -211,26 +314,15 @@ impl Overview {
             to: full.to,
             width: w as u32,
         };
-        if self.curve.as_ref().is_none_or(|(k, _)| *k != key) {
-            let pts = plot::curve(sig, full.from as u128, full.to as u128);
-            let (lo, hi) =
-                pts.iter().filter(|(_, v)| v.is_finite()).fold(
-                    (f64::INFINITY, f64::NEG_INFINITY),
-                    |(a, b), (_, v)| (a.min(*v), b.max(*v)),
-                );
-            let pts = pts
-                .iter()
-                .filter(|(_, v)| v.is_finite())
-                .map(|(t, v)| {
-                    // a constant goes through the middle
-                    let y = if hi > lo { (v - lo) / (hi - lo) } else { 0.5 };
-                    Pos2::new(full.t_to_x(*t as f64, 0.0, w), y as f32)
-                })
+        if self.curves.as_ref().is_none_or(|(k, _)| *k != key) {
+            let pts = plot::curve(sig, full.from as u128, full.to as u128)
+                .into_iter()
+                .map(|(t, v)| (t as f64, v))
                 .collect();
-            self.curve = Some((key, crate::app::thin(pts)));
+            let c = scaled(&[pts], (full.from, full.to), w);
+            self.curves = Some((key, c));
         }
-        let (_, pts) = self.curve.as_ref()?;
-        Some((pts, crate::app::curve_color(lane.color)))
+        Some(crate::app::curve_color(lane.color))
     }
 }
 

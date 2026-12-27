@@ -191,6 +191,17 @@ screenshot… (PNG of the window), Export waves… (a window: format PDF, SVG, P
 vector, text stays text) or PNG; range: current view, everything or cursors A–B; show cursors A and B; width; title;
 with a preview), Quit), View (zoom, fit horizontal and vertical, zoom back, Analysis and Calculator panels, B lanes), Debug (with `--gui`) and Help
 (a keyboard-and-mouse reference, About). ⌘/Ctrl+O opens a file, ⌘/Ctrl+S saves the session.
+
+Each file has a tab, and each analysis of an ngspice raw file (transient, AC, DC) has its own. A tab has its
+own windows, zoom and cursors. The left panel lists the files:
+
+- "+ Add files", or dropping files on the window, lists them without changing the plots; `rsvsim-vision a.raw b.raw`
+  shows the first and lists the rest;
+- click a file, or one of its analyses, to go to its tab or open one; its signals are below it;
+- right-click a file: Reload (after another simulation; the tabs keep their signals and zoom) or Remove from the list;
+- right-click a tab: Open in a separate window, to see two analyses side by side. Ctrl+Tab goes to the next
+  tab, ⌘/Ctrl+W closes one.
+
 Settings (⌘, on macOS in the rsvsim vision menu, Ctrl+, as File ▸ Preferences… elsewhere) pick
 the colour theme (Light, the default; Dark; Classic, black as in GTKWave; System, following the
 OS) and the icon colour (indigo, the default; teal; light). They are saved in `.rsvsimrc`
@@ -212,18 +223,23 @@ they are at the top of the window. Help and About open as windows of their own; 
   another to merge them: curves of the same unit share an axis, another unit gets its own.
   "Merge" and "Split" in the toolbar do it for all. Digital signals keep rows of their own;
 - drag the line right of the names to change the width of their column; double-click it to fit the names.
-  The width is remembered (`vision.names` in `.rsvsimrc`);
+  Each window has its own; the last one set is remembered for new windows (`vision.names` in `.rsvsimrc`);
+- the line at the top of each window of an ngspice raw file names the analysis and when it ran;
 - the overview at the right end of the toolbar shows the selected signal over the whole run: drag an edge of its
   frame to choose the visible part, or the frame to move it; double-click shows everything;
 - drag the edge between two rows to change their height; double-click it, or `Shift+F` ("Fit vertical"), for equal heights;
-- "+ Window" adds a window (up to 16), or drag a name to the right edge. Windows have equal
-  size, in two columns, and show the same time range; drag names between them; the cross closes one;
+- "+ Window" adds a window (up to 16), or drag a name to the right edge. Windows have equal size, in two columns,
+  and are independent: each has its own zoom, cursors and way of drawing. Click one to frame it: the toolbar,
+  the menus, the keys, the overview and Export are for the framed window. Drag names between windows; the cross
+  closes one with its signals. A signal can be in several windows: double-click it in the list for the framed one,
+  or drag it from the list;
 - `Auto | Analog | Digital` in the toolbar: Auto draws voltages, currents and other real values
   as panels and logic as digital lanes; Analog draws everything as curves; Digital keeps
   compact rows;
 - drag across the waves to zoom to that range (as in GTKWave), `B` to zoom back; Ctrl/Cmd +
   wheel or pinch to zoom; middle-drag, Alt+drag or Shift+wheel to pan; `F` to show the whole time range ("Fit horizontal");
-- click = cursor A, Shift+click = cursor B (they snap to edges); right-click the waves for a
+- click = cursor A, Shift+click = cursor B (they snap to edges). Each window has its own; the status bar and
+  the calculator use those of the framed one; right-click the waves for a
   menu (cursor A/B here, zoom here, fit horizontal or vertical, zoom back, the lane's format/colour/order, export); the status bar shows
   Δt and 1/Δt, the name column the values at A; `N`/`P` jump to the next/previous edge;
 - "Save session" writes `FILE.vision.toml` (lanes, panels, styles, window, cursors), loaded
@@ -240,11 +256,11 @@ The "Analysis" button opens a side panel:
 
 Sessions also save the derived lanes, the compared file and the log.
 
-DC and AC raw files open in a sweep view: stacked panels over the swept quantity (log
+DC and AC analyses open in a sweep view: stacked panels over the swept quantity (log
 frequency axis for AC, one curve per outer value with a legend for DC), cursors A/B with every
-curve's value, B/A in decades and octaves on a log axis; drag to zoom, `B` to go back. AC starts with the output's dB and
+curve's value, the overview of the whole sweep in the toolbar, B/A in decades and octaves on a log axis; drag to zoom, `B` to go back. AC starts with the output's dB and
 phase; double-click a vector to add it, right-click for dB/phase/magnitude/real/imaginary.
-`--analysis ac|dc|tran` picks one when the file has several.
+`--analysis ac|dc|tran`, or its number in the file, picks the one to open first.
 `--cursors 25ns,65ns` (or `1k,1MEG`) places the cursors, `--screenshot out.png` saves the window and quits.
 On Linux the window needs X11 or Wayland (any desktop has them); `rsvsim` itself doesn't.
 `rsvsim wave` also uses `rsvsim-vision` when neither Surfer nor GTKWave is installed.

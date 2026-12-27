@@ -21,6 +21,8 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Cmd {
     Open,
+    AddFiles,
+    CloseTab,
     Compare,
     LoadLog,
     SaveSession,
@@ -111,12 +113,11 @@ fn check(cmd: Cmd, label: &str) -> Entry {
 /// Which window the menus are for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// The time view of a file.
+    /// Files in tabs: the time view and the DC/AC view (what a view does
+    /// not have is disabled; the menu bar can't be installed twice).
     Waves,
     /// The time view while debugging (`rsvsim debug --gui`).
     Live,
-    /// The DC/AC sweep view.
-    Sweep,
 }
 
 /// The menus of a window, as in its egui menu bar (the application menu
@@ -127,10 +128,13 @@ pub fn plan(kind: Kind) -> Vec<Menu> {
     if !live {
         file.push(item(Cmd::Open, "Open…", Some(Key::Cmd('o'))));
     }
-    if kind != Kind::Sweep {
-        file.push(item(Cmd::Compare, "Compare with…", None));
-        file.push(item(Cmd::LoadLog, "Load log…", None));
+    if !live {
+        file.push(item(Cmd::AddFiles, "Add files to the list…", None));
+        file.push(item(Cmd::CloseTab, "Close tab", Some(Key::Cmd('w'))));
+        file.push(Entry::Sep);
     }
+    file.push(item(Cmd::Compare, "Compare with…", None));
+    file.push(item(Cmd::LoadLog, "Load log…", None));
     if kind == Kind::Waves {
         file.push(Entry::Sep);
         file.push(item(Cmd::SaveSession, "Save session", Some(Key::Cmd('s'))));
@@ -138,12 +142,7 @@ pub fn plan(kind: Kind) -> Vec<Menu> {
     }
     file.push(Entry::Sep);
     file.push(item(Cmd::Screenshot, "Save screenshot…", None));
-    let export = if kind == Kind::Sweep {
-        "Export plot…"
-    } else {
-        "Export waves…"
-    };
-    file.push(item(Cmd::Export, export, None));
+    file.push(item(Cmd::Export, "Export waves…", None));
 
     let mut view = vec![
         item(Cmd::ZoomIn, "Zoom in", Some(Key::Char('+'))),
@@ -152,35 +151,28 @@ pub fn plan(kind: Kind) -> Vec<Menu> {
         item(Cmd::FitVertical, "Fit vertical", None),
         item(Cmd::ZoomBack, "Zoom back", Some(Key::Char('b'))),
     ];
-    if kind == Kind::Sweep {
-        view.push(Entry::Sep);
-        view.push(item(Cmd::Merge, "Merge signals", None));
-        view.push(item(Cmd::Split, "Split merged signals", None));
-        view.push(item(Cmd::NewWindow, "New window", None));
-        view.push(item(Cmd::CloseWindow, "Close the framed window", None));
-        view.push(Entry::Sep);
-        view.push(check(Cmd::LogX, "Log x"));
-    } else {
-        view.push(item(
-            Cmd::ZoomCursors,
-            "Zoom to cursors",
-            Some(Key::Char('z')),
-        ));
-        view.push(Entry::Sep);
-        view.push(check(Cmd::PlotsAuto, "Plots: auto"));
-        view.push(check(Cmd::PlotsAnalog, "Plots: analog"));
-        view.push(check(Cmd::PlotsDigital, "Plots: digital"));
-        view.push(Entry::Sep);
-        view.push(item(Cmd::Merge, "Merge analog signals", None));
-        view.push(item(Cmd::Split, "Split analog signals", None));
-        view.push(item(Cmd::NewWindow, "New window", None));
-        view.push(item(Cmd::CloseWindow, "Close the framed window", None));
-        view.push(Entry::Sep);
-        view.push(check(Cmd::Analysis, "Analysis panel"));
-        view.push(check(Cmd::AnalysisPopped, "Analysis in its own window"));
-        view.push(check(Cmd::Calculator, "Calculator panel"));
-        view.push(check(Cmd::CalculatorPopped, "Calculator in its own window"));
-        view.push(check(Cmd::BLanes, "B lanes (compared file)"));
+    view.push(item(
+        Cmd::ZoomCursors,
+        "Zoom to cursors",
+        Some(Key::Char('z')),
+    ));
+    view.push(Entry::Sep);
+    view.push(check(Cmd::PlotsAuto, "Plots: auto"));
+    view.push(check(Cmd::PlotsAnalog, "Plots: analog"));
+    view.push(check(Cmd::PlotsDigital, "Plots: digital"));
+    view.push(Entry::Sep);
+    view.push(item(Cmd::Merge, "Merge analog signals", None));
+    view.push(item(Cmd::Split, "Split analog signals", None));
+    view.push(item(Cmd::NewWindow, "New window", None));
+    view.push(item(Cmd::CloseWindow, "Close the framed window", None));
+    view.push(Entry::Sep);
+    view.push(check(Cmd::Analysis, "Analysis panel"));
+    view.push(check(Cmd::AnalysisPopped, "Analysis in its own window"));
+    view.push(check(Cmd::Calculator, "Calculator panel"));
+    view.push(check(Cmd::CalculatorPopped, "Calculator in its own window"));
+    view.push(check(Cmd::BLanes, "B lanes (compared file)"));
+    if !live {
+        view.push(check(Cmd::LogX, "Log x (AC, DC)"));
     }
     let mut out: Vec<Menu> = vec![("File", file), ("View", view)];
     if live {
@@ -329,6 +321,7 @@ pub mod macos {
         Some(match c {
             'o' => Code::KeyO,
             's' => Code::KeyS,
+            'w' => Code::KeyW,
             'q' => Code::KeyQ,
             _ => return None,
         })
@@ -578,16 +571,14 @@ mod tests {
         assert!(
             waves.contains(&Cmd::Open) && waves.contains(&Cmd::SaveSession)
         );
-        assert!(!waves.contains(&Cmd::Step) && !waves.contains(&Cmd::LogX));
+        assert!(!waves.contains(&Cmd::Step) && waves.contains(&Cmd::LogX));
         let live = cmds(&plan(Kind::Live));
         assert!(
             !live.contains(&Cmd::Open) && !live.contains(&Cmd::SaveSession)
         );
         assert!(live.contains(&Cmd::Step) && live.contains(&Cmd::DebugPopped));
-        let sweep = cmds(&plan(Kind::Sweep));
-        assert!(sweep.contains(&Cmd::LogX) && !sweep.contains(&Cmd::Analysis));
         // Help is last (macOS puts the Window menu before it)
-        for k in [Kind::Waves, Kind::Live, Kind::Sweep] {
+        for k in [Kind::Waves, Kind::Live] {
             assert_eq!(plan(k).last().map(|m| m.0), Some("Help"));
         }
     }
@@ -607,7 +598,7 @@ mod tests {
             assert!(
                 matches!(
                     k,
-                    Key::Cmd('o' | 's')
+                    Key::Cmd('o' | 's' | 'w')
                         | Key::F(5 | 10, _)
                         | Key::Char('+' | '-' | 'f' | 'z' | 'b')
                 ),

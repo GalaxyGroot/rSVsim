@@ -483,6 +483,7 @@ mod tests {
         )
         .unwrap();
         Model::new(Source::Samples {
+            about: None,
             path: "t.csv".into(),
             sigs,
         })

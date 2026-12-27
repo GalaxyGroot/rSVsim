@@ -6,49 +6,24 @@
 
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+
+use crate::app::Shot;
+use crate::tabs::{Ask, Chrome, Nav, Page};
 use crate::theme::p;
+use crate::window::{NameWidths, PerWindow};
 
 use eframe::egui::{
     self, Align2, CornerRadius, FontId, Key, PointerButton, Pos2, Rect, Sense,
     Shape, Stroke, StrokeKind, Vec2,
 };
-use rsvsim_wave::{
-    raw,
-    xy::{self, Series, XyPlot, nice_ticks, si},
-};
+use rsvsim_wave::xy::{self, Series, XyPlot, nice_ticks, si};
 
 const AXIS_H: f32 = 40.0;
 const MAX_WINDOWS: usize = crate::model::Model::MAX_WINDOWS;
 const MIN_PANEL_H: f32 = 50.0;
 /// The values of another axis, right of a panel.
 const AXIS_W: f32 = 62.0;
-
-/// The DC/AC plot of a raw file, if `file` is a raw file whose chosen
-/// analysis isn't a transient one (same rule as `rsvsim plot`).
-pub fn xy_for(
-    file: &Path,
-    analysis: Option<&str>,
-) -> Result<Option<XyPlot>, String> {
-    let is_raw = file
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("raw"));
-    if !is_raw {
-        return match analysis {
-            Some(_) => Err("--analysis is for ngspice .raw files".into()),
-            None => Ok(None),
-        };
-    }
-    let bytes = std::fs::read(file)
-        .map_err(|e| format!("can't read {}: {e}", file.display()))?;
-    let plots =
-        raw::parse(&bytes).map_err(|e| format!("{}: {e}", file.display()))?;
-    let chosen = match analysis {
-        Some(a) => Some(xy::pick(&plots, Some(a))?),
-        None if plots.iter().any(|p| p.is_transient()) => None,
-        None => Some(xy::pick(&plots, None)?),
-    };
-    Ok(chosen.filter(|p| !p.is_transient()).map(XyPlot::from_raw))
-}
 
 /// One panel: the spec it came from and its data.
 pub struct Panel {
@@ -222,19 +197,17 @@ pub struct Opts<'a> {
     pub add: &'a [String],
     pub cursors: Option<&'a str>,
     pub check: bool,
-    pub screenshot: Option<PathBuf>,
-    pub size: &'a str,
-    /// Open the Help window at start.
-    pub help: bool,
     pub export: Option<&'a Path>,
-    pub settings: crate::settings::Settings,
+    /// A layout saved for a separate window.
+    pub session: Option<&'a Path>,
     /// Deal the panels out to this many windows, merge them (screenshots).
     pub merge: bool,
     pub windows: usize,
 }
 
-/// Show (or `--check`) a DC/AC plot.
-pub fn run(plot: XyPlot, o: Opts) -> Result<(), String> {
+/// The view of a DC/AC plot as the command line asks; none when `--check` or
+/// `--export` did all there is to do.
+pub fn start(plot: XyPlot, o: Opts) -> Result<Option<XyApp>, String> {
     let specs: Vec<String> = if o.add.is_empty() {
         default_specs(&plot)
     } else {
@@ -271,7 +244,7 @@ pub fn run(plot: XyPlot, o: Opts) -> Result<(), String> {
         );
         crate::app::write_export(&svg, p)?;
         println!("wrote {}", p.display());
-        return Ok(());
+        return Ok(None);
     }
     if o.check {
         let (lo, hi) = plot.x_range();
@@ -299,34 +272,9 @@ pub fn run(plot: XyPlot, o: Opts) -> Result<(), String> {
             "{}",
             serde_json::to_string_pretty(&summary).unwrap_or_default()
         );
-        return Ok(());
+        return Ok(None);
     }
-    let (w, h) = o
-        .size
-        .split_once('x')
-        .and_then(|(w, h)| {
-            Some((w.parse::<f32>().ok()?, h.parse::<f32>().ok()?))
-        })
-        .ok_or_else(|| format!("--size {}: write it like 1400x820", o.size))?;
-    let title = format!(
-        "rsvsim vision — {} ({})",
-        o.file
-            .file_name()
-            .map_or_else(String::new, |f| f.to_string_lossy().into_owned()),
-        plot.analysis
-    );
-    let options = eframe::NativeOptions {
-        viewport: crate::viewport(&title, w, h),
-        ..Default::default()
-    };
-    let result = std::sync::Arc::new(std::sync::Mutex::new(None));
-    let r2 = result.clone();
     let mut app = XyApp::new(plot, panels, o.file.to_path_buf());
-    app.cursor_a = ca;
-    app.cursor_b = cb;
-    app.screenshot = o.screenshot.clone();
-    app.shot_quit = o.screenshot.is_some();
-    app.help_open = o.help;
     app.windows = o.windows.clamp(1, MAX_WINDOWS);
     for (i, p) in app.panels.iter_mut().enumerate() {
         p.window = i % app.windows;
@@ -334,32 +282,81 @@ pub fn run(plot: XyPlot, o: Opts) -> Result<(), String> {
     if o.merge {
         app.merge_all(true);
     }
-    app.settings = o.settings;
-    app.result = Some(r2);
-    crate::native_menu::no_window_tabs();
-    eframe::run_native(
-        &title,
-        options,
-        Box::new(move |cc| {
-            crate::theme::fonts(&cc.egui_ctx);
-            app.settings.frame(&cc.egui_ctx);
-            Ok(Box::new(app))
-        }),
-    )
-    .map_err(|e| format!("can't open the window: {e}"))?;
-    if o.screenshot.is_some() {
-        match result.lock().ok().and_then(|mut g| g.take()) {
-            Some(Ok(p)) => eprintln!("wrote {}", p.display()),
-            Some(Err(e)) => return Err(e),
-            None => {
-                return Err("the window closed before the screenshot".into());
-            }
-        }
+    if let Some(f) = o.session {
+        let text = std::fs::read_to_string(f)
+            .map_err(|e| format!("can't read {}: {e}", f.display()))?;
+        let layout = toml::from_str(&text)
+            .map_err(|e| format!("{}: {e}", f.display()))?;
+        app.status = app.apply(&layout).join("; ");
     }
-    Ok(())
+    if o.cursors.is_some() {
+        (app.cursor_a, app.cursor_b) = (ca, cb);
+        app.same_windows();
+    }
+    Ok(Some(app))
 }
 
-type Shot = std::sync::Arc<std::sync::Mutex<Option<Result<PathBuf, String>>>>;
+/// What a view shows: signals, windows, zoom and cursors.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Layout {
+    windows: usize,
+    active: usize,
+    #[serde(default, skip_serializing_if = "NameWidths::is_default")]
+    name_widths: NameWidths,
+    /// Of each window.
+    #[serde(default)]
+    panes: Vec<Pane>,
+    panels: Vec<PanelCfg>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct PanelCfg {
+    /// The signals in it.
+    specs: Vec<String>,
+    window: usize,
+    size: f32,
+}
+
+/// A window's zoom and cursors.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Pane {
+    /// Visible x range in axis units; none: all of it.
+    range: Option<(f64, f64)>,
+    log: bool,
+    cursor_a: Option<f64>,
+    cursor_b: Option<f64>,
+}
+
+/// What each window has of its own.
+#[derive(Clone)]
+struct Look {
+    u_lo: f64,
+    u_hi: f64,
+    log: bool,
+    cursor_a: Option<f64>,
+    cursor_b: Option<f64>,
+    history: crate::model::History<(f64, f64, bool)>,
+}
+
+/// What the menu bar offers for the time view only.
+const TIME_ONLY: &[crate::native_menu::Cmd] = {
+    use crate::native_menu::Cmd;
+    &[
+        Cmd::Compare,
+        Cmd::LoadLog,
+        Cmd::SaveSession,
+        Cmd::LoadSession,
+        Cmd::ZoomCursors,
+        Cmd::PlotsAuto,
+        Cmd::PlotsAnalog,
+        Cmd::PlotsDigital,
+        Cmd::Analysis,
+        Cmd::AnalysisPopped,
+        Cmd::Calculator,
+        Cmd::CalculatorPopped,
+        Cmd::BLanes,
+    ]
+};
 
 pub struct XyApp {
     plot: XyPlot,
@@ -369,18 +366,17 @@ pub struct XyApp {
     u_lo: f64,
     u_hi: f64,
     log: bool,
+    // the range, `log`, the cursors and `history` are those of the framed
+    // window (while drawing: of that window); `looks` has the others'
     cursor_a: Option<f64>,
     cursor_b: Option<f64>,
+    looks: PerWindow<Look>,
     filter: String,
     status: String,
-    screenshot: Option<PathBuf>,
-    frames: u64,
-    shot_requested: bool,
-    result: Option<Shot>,
-    /// Close after the screenshot (`--screenshot`), not after File ▸ Save
-    /// screenshot.
-    shot_quit: bool,
-    help_open: bool,
+    pub shot: Shot,
+    /// For the window around it: open a file, close the tab.
+    asks: Vec<Ask>,
+    pub help_open: bool,
     about_open: bool,
     /// The macOS menu bar (the egui menu bar elsewhere).
     native: crate::native_menu::Native,
@@ -394,17 +390,24 @@ pub struct XyApp {
     drag_zoom: Option<f64>,
     /// Where the plot was right-clicked (x).
     menu_at: Option<f64>,
-    /// How many windows there are, with the same x axis.
+    /// How many windows there are.
     windows: usize,
     /// The window new panels go to.
     active: usize,
     /// The spec being dragged, and its panel (none: from the list).
     drag: Option<(String, Option<usize>)>,
+    /// The whole sweep in the toolbar.
+    overview: crate::overview::Overview,
+    /// Of the windows' name columns.
+    name_widths: NameWidths,
 }
 
 impl XyApp {
     pub fn new(plot: XyPlot, panels: Vec<Panel>, file: PathBuf) -> Self {
         let log = plot.log_x;
+        let name = file
+            .file_name()
+            .map_or_else(String::new, |f| f.to_string_lossy().into_owned());
         let mut a = XyApp {
             plot,
             panels,
@@ -414,13 +417,11 @@ impl XyApp {
             log,
             cursor_a: None,
             cursor_b: None,
+            looks: PerWindow::default(),
             filter: String::new(),
             status: String::new(),
-            screenshot: None,
-            frames: 0,
-            shot_requested: false,
-            result: None,
-            shot_quit: false,
+            shot: Shot::new(None, None),
+            asks: Vec::new(),
             help_open: false,
             about_open: false,
             native: Default::default(),
@@ -428,17 +429,93 @@ impl XyApp {
                 Default::default(),
                 Ok(String::new()),
             ),
-            export: crate::export::Export::new(String::new()),
+            export: crate::export::Export::new(name),
             history: crate::model::History::new((0.0, 1.0, log)),
             drag_zoom: None,
             menu_at: None,
             windows: 1,
             active: 0,
             drag: None,
+            overview: Default::default(),
+            name_widths: NameWidths::default(),
         };
         a.fit();
         a.history = crate::model::History::new((a.u_lo, a.u_hi, a.log));
         a
+    }
+
+    /// A plot with its default panels.
+    pub fn open(plot: XyPlot, file: PathBuf) -> Self {
+        let panels = default_specs(&plot)
+            .into_iter()
+            .filter_map(|s| {
+                let series = plot.series(&s).ok()?;
+                Some(Panel::new(s, series))
+            })
+            .collect();
+        XyApp::new(plot, panels, file)
+    }
+
+    /// What it shows, to put back later.
+    pub fn layout(&self) -> Layout {
+        Layout {
+            windows: self.windows,
+            active: self.active,
+            name_widths: self.name_widths.clone(),
+            panes: (0..self.windows).map(|w| self.pane(w)).collect(),
+            panels: self
+                .panels
+                .iter()
+                .map(|p| PanelCfg {
+                    specs: p.parts.iter().map(|s| s.0.clone()).collect(),
+                    window: p.window,
+                    size: p.size,
+                })
+                .collect(),
+        }
+    }
+
+    /// Put a layout back; returns what the plot does not have.
+    pub fn apply(&mut self, l: &Layout) -> Vec<String> {
+        let mut problems = Vec::new();
+        self.windows = l.windows.clamp(1, MAX_WINDOWS);
+        self.active = l.active.min(self.windows - 1);
+        self.name_widths = l.name_widths.clone();
+        self.panels.clear();
+        for c in &l.panels {
+            let mut parts = Vec::new();
+            for spec in &c.specs {
+                match self.plot.series(spec) {
+                    Ok(s) => parts.push((spec.clone(), s)),
+                    Err(e) => problems.push(e),
+                }
+            }
+            if !parts.is_empty() {
+                let window = c.window.min(self.windows - 1);
+                let mut p = Panel::merged(parts, window);
+                p.size = c.size;
+                self.panels.push(p);
+            }
+        }
+        let looks: Vec<Look> = (0..self.windows)
+            .map(|w| {
+                l.panes
+                    .get(w)
+                    .map_or_else(|| self.new_look(), |p| self.look_of(p))
+            })
+            .collect();
+        let look = self.looks.set(looks, self.active);
+        self.set_look(look);
+        problems
+    }
+
+    /// The file was written again: the same layout with its new data.
+    pub fn reload(&mut self, plot: XyPlot) -> Vec<String> {
+        let l = self.layout();
+        self.plot = plot;
+        self.drag = None;
+        self.menu_at = None;
+        self.apply(&l)
     }
 
     fn u(&self, x: f64) -> f64 {
@@ -448,21 +525,24 @@ impl XyApp {
         if self.log { 10f64.powf(u) } else { u }
     }
     fn fit(&mut self) {
+        (self.u_lo, self.u_hi) = self.whole(self.log);
+    }
+    /// The whole sweep in axis units.
+    fn whole(&self, log: bool) -> (f64, f64) {
         let (lo, hi) = self.plot.x_range();
         let (lo, hi) = if lo.is_finite() && hi.is_finite() {
             (lo, hi)
         } else {
             (0.0, 1.0)
         };
-        self.u_lo = self.u(lo);
-        self.u_hi = self.u(hi);
-        if self.u_hi <= self.u_lo {
-            self.u_hi = self.u_lo + 1.0;
-        }
+        let u = |x: f64| if log { x.max(1e-300).log10() } else { x };
+        let (lo, hi) = (u(lo), u(hi));
+        (lo, if hi > lo { hi } else { lo + 1.0 })
     }
     /// Every panel back to the same height.
     fn fit_vertical(&mut self) {
-        for p in &mut self.panels {
+        let active = self.active;
+        for p in self.panels.iter_mut().filter(|p| p.window == active) {
             p.size = 1.0;
         }
     }
@@ -618,24 +698,36 @@ impl XyApp {
 
     /// One panel in each window, or one for each signal.
     fn merge_all(&mut self, together: bool) {
+        for w in 0..self.windows {
+            self.merge_in(w, together);
+        }
+    }
+
+    /// One panel in window `w`, or one for each of its signals.
+    fn merge_in(&mut self, w: usize, together: bool) {
         if !together {
-            self.panels = std::mem::take(&mut self.panels)
-                .into_iter()
-                .flat_map(|p| {
-                    let window = p.window;
-                    p.parts
-                        .into_iter()
-                        .map(move |part| Panel::merged(vec![part], window))
-                })
-                .collect();
+            let mut out = Vec::new();
+            for p in std::mem::take(&mut self.panels) {
+                if p.window == w && p.parts.len() > 1 {
+                    let parts = p.parts.into_iter();
+                    out.extend(parts.map(|q| Panel::merged(vec![q], w)));
+                } else {
+                    out.push(p);
+                }
+            }
+            self.panels = out;
             return;
         }
-        let mut i = 1;
+        let first = self.panels.iter().position(|p| p.window == w);
+        let Some(first) = first else {
+            return;
+        };
+        let mut i = first + 1;
         while i < self.panels.len() {
-            let window = self.panels[i].window;
-            match (0..i).find(|j| self.panels[*j].window == window) {
-                Some(j) => self.merge(i, j),
-                None => i += 1,
+            if self.panels[i].window == w {
+                self.merge(i, first);
+            } else {
+                i += 1;
             }
         }
     }
@@ -644,22 +736,104 @@ impl XyApp {
         if self.windows < MAX_WINDOWS {
             self.active = self.windows;
             self.windows += 1;
+            self.use_window(self.active);
         }
     }
 
-    /// Close window `w`; its panels go to the one before it (or after the
-    /// first).
+    /// Close window `w` with its panels; the others stay as they are.
     fn close_window(&mut self, w: usize) {
         if self.windows < 2 || w >= self.windows {
             return;
         }
-        let w = w.max(1);
-        for p in self.panels.iter_mut().filter(|p| p.window >= w) {
+        self.panels.retain(|p| p.window != w);
+        for p in self.panels.iter_mut().filter(|p| p.window > w) {
             p.window -= 1;
         }
+        self.name_widths.closed(w);
         self.windows -= 1;
-        if self.active >= w {
+        if self.active > w || self.active == self.windows {
             self.active -= 1;
+        }
+        let now = self.look();
+        let look = self.looks.closed(w, self.active, now);
+        self.set_look(look);
+    }
+
+    fn look(&self) -> Look {
+        Look {
+            u_lo: self.u_lo,
+            u_hi: self.u_hi,
+            log: self.log,
+            cursor_a: self.cursor_a,
+            cursor_b: self.cursor_b,
+            history: self.history.clone(),
+        }
+    }
+
+    /// A new window's: the whole sweep.
+    fn new_look(&self) -> Look {
+        self.look_of(&Pane {
+            range: None,
+            log: self.plot.log_x,
+            cursor_a: None,
+            cursor_b: None,
+        })
+    }
+
+    fn set_look(&mut self, look: Option<Look>) {
+        let l = look.unwrap_or_else(|| self.new_look());
+        (self.u_lo, self.u_hi, self.log) = (l.u_lo, l.u_hi, l.log);
+        (self.cursor_a, self.cursor_b) = (l.cursor_a, l.cursor_b);
+        self.history = l.history;
+    }
+
+    /// Bring what window `w` has of its own to hand: the range, `log`, the
+    /// cursors and `history`.
+    fn use_window(&mut self, w: usize) {
+        if !self.looks.at_hand(w) {
+            let now = self.look();
+            let look = self.looks.go(w, now);
+            self.set_look(look);
+        }
+    }
+
+    /// Give every window the zoom and cursors at hand.
+    fn same_windows(&mut self) {
+        let look = self.look();
+        let look = self.looks.set(vec![look; self.windows], self.active);
+        self.set_look(look);
+    }
+
+    fn pane(&self, w: usize) -> Pane {
+        let l = if self.looks.at_hand(w) {
+            self.look()
+        } else {
+            match self.looks.get(w) {
+                Some(l) => l.clone(),
+                None => self.new_look(),
+            }
+        };
+        let all = (l.u_lo, l.u_hi) == self.whole(l.log);
+        Pane {
+            range: (!all).then_some((l.u_lo, l.u_hi)),
+            log: l.log,
+            cursor_a: l.cursor_a,
+            cursor_b: l.cursor_b,
+        }
+    }
+
+    fn look_of(&self, p: &Pane) -> Look {
+        // a log axis needs values above zero
+        let log = p.log && self.plot.x_range().0 > 0.0;
+        let range = p.range.filter(|(lo, hi)| log == p.log && hi > lo);
+        let (u_lo, u_hi) = range.unwrap_or_else(|| self.whole(log));
+        Look {
+            u_lo,
+            u_hi,
+            log,
+            cursor_a: p.cursor_a,
+            cursor_b: p.cursor_b,
+            history: crate::model::History::new((u_lo, u_hi, log)),
         }
     }
 
@@ -690,6 +864,7 @@ impl XyApp {
                 self.panels.insert(at.min(self.panels.len()), p);
                 self.windows = self.windows.max(window.min(self.windows) + 1);
                 self.active = window.min(self.windows - 1);
+                self.use_window(self.active);
             }
         }
     }
@@ -732,7 +907,7 @@ impl XyApp {
         Some((Drop::Place(Some((*j, after)), window), line))
     }
 
-    /// The panels: one window or more, with the same x axis.
+    /// The panels: one window or more, each with its own zoom and cursors.
     fn plots(&mut self, ui: &mut egui::Ui) {
         let avail = ui.available_rect_before_wrap();
         let (rect, _) = ui.allocate_exact_size(avail.size(), Sense::hover());
@@ -753,12 +928,16 @@ impl XyApp {
                 if press.is_some_and(|p| tile.contains(p)) {
                     self.active = w;
                 }
+                self.use_window(w);
                 self.window(ui, tile.shrink(1.0), w, &mut drawn);
+                let now = ui.input(|i| i.time);
+                self.history.note((self.u_lo, self.u_hi, self.log), now);
                 let id = ui.id().with(("close", w));
                 if crate::window::close_button(ui, id, *tile) {
                     close = Some(w);
                 }
             }
+            self.use_window(self.active);
             if let Some(tile) = tiles.get(self.active) {
                 ui.painter().rect_stroke(
                     *tile,
@@ -803,58 +982,45 @@ impl XyApp {
     }
 
     fn side(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label("🔍");
-            ui.text_edit_singleline(&mut self.filter);
-        });
-        ui.label(
-            egui::RichText::new(
-                "double-click or drag adds a panel; right-click for views",
-            )
-            .color(p().dim),
-        );
-        ui.separator();
         let complex = self.plot.complex;
         let mut add = None;
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for n in self.plot.names() {
-                if !self.filter.is_empty()
-                    && !n.to_lowercase().contains(&self.filter.to_lowercase())
-                {
-                    continue;
-                }
-                let r = ui.selectable_label(false, format!("〰 {n}"));
-                if r.double_clicked() {
-                    add = Some(n.clone());
-                }
-                if r.interact(Sense::drag()).drag_started() {
-                    self.drag = Some((n.clone(), None));
-                }
-                r.context_menu(|ui| {
-                    let views: &[(&str, &str)] = if complex {
-                        &[
-                            ("magnitude (dB)", "db"),
-                            ("phase (deg)", "phase"),
-                            ("magnitude", "mag"),
-                            ("real", "re"),
-                            ("imaginary", "im"),
-                        ]
-                    } else {
-                        &[("add", "re")]
-                    };
-                    for (label, v) in views {
-                        if ui.button(*label).clicked() {
-                            add = Some(if complex {
-                                format!("{n}:{v}")
-                            } else {
-                                n.clone()
-                            });
-                            ui.close();
-                        }
-                    }
-                });
+        for n in self.plot.names() {
+            if !self.filter.is_empty()
+                && !n.to_lowercase().contains(&self.filter.to_lowercase())
+            {
+                continue;
             }
-        });
+            let r = ui.selectable_label(false, format!("〰 {n}"));
+            if r.double_clicked() {
+                add = Some(n.clone());
+            }
+            if r.interact(Sense::drag()).drag_started() {
+                self.drag = Some((n.clone(), None));
+            }
+            r.context_menu(|ui| {
+                let views: &[(&str, &str)] = if complex {
+                    &[
+                        ("magnitude (dB)", "db"),
+                        ("phase (deg)", "phase"),
+                        ("magnitude", "mag"),
+                        ("real", "re"),
+                        ("imaginary", "im"),
+                    ]
+                } else {
+                    &[("add", "re")]
+                };
+                for (label, v) in views {
+                    if ui.button(*label).clicked() {
+                        add = Some(if complex {
+                            format!("{n}:{v}")
+                        } else {
+                            n.clone()
+                        });
+                        ui.close();
+                    }
+                }
+            });
+        }
         if let Some(s) = add {
             self.add(s);
         }
@@ -954,9 +1120,10 @@ impl XyApp {
     }
     /// The width of the name column in a window `width` wide: as dragged,
     /// else what the names and values of its panels need.
-    fn name_width(&self, panels: &[usize], width: f32) -> f32 {
+    fn name_width(&self, panels: &[usize], window: usize, width: f32) -> f32 {
         let least = crate::window::MIN_NAMES;
-        if let Some(w) = self.settings.prefs.names {
+        let chosen = self.name_widths.get(window, self.settings.prefs.names);
+        if let Some(w) = chosen {
             return f32::from(w).min(width * 0.6).max(least);
         }
         let mut need: f32 = 0.0;
@@ -982,6 +1149,12 @@ impl XyApp {
         window: usize,
         drawn: &mut Vec<(Rect, usize)>,
     ) {
+        let rect = crate::window::heading(
+            ui,
+            rect,
+            Some(self.plot.about.as_str()),
+            self.windows,
+        );
         let resp = ui.interact(
             rect,
             ui.id().with(("plots", window)),
@@ -993,7 +1166,7 @@ impl XyApp {
             .filter(|i| self.panels[*i].window == window)
             .collect();
         // names, then the values of the y axis
-        let names = self.name_width(&mine, rect.width());
+        let names = self.name_width(&mine, window, rect.width());
         let name_w = names + AXIS_W;
         let plot_l = rect.left() + name_w;
         // room for the other axes of merged panels, or the close button
@@ -1415,7 +1588,8 @@ impl XyApp {
         }
         let id = ui.id().with(("names", window));
         if let Some(d) = crate::window::divider(ui, id, rect, names) {
-            self.settings.names_moved(d);
+            let n = self.windows;
+            self.name_widths.moved(window, n, d, &mut self.settings);
         }
         match edge {
             Some((k, crate::window::Edge::Moved(d))) => {
@@ -1577,52 +1751,6 @@ impl XyApp {
             resp.on_hover_text_at_pointer(t);
         }
     }
-
-    fn screenshot_step(&mut self, ctx: &egui::Context) {
-        let Some(path) = self.screenshot.clone() else {
-            return;
-        };
-        self.frames += 1;
-        ctx.request_repaint();
-        if self.frames == 60 && !self.shot_requested {
-            self.shot_requested = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(
-                egui::UserData::default(),
-            ));
-        }
-        let image = ctx.input(|i| {
-            i.raw.events.iter().find_map(|e| match e {
-                egui::Event::Screenshot { image, .. } => Some(image.clone()),
-                _ => None,
-            })
-        });
-        let done = if let Some(img) = image {
-            Some(save_png(&img, &path).map(|_| path.clone()))
-        } else if self.frames > 600 {
-            Some(Err("no screenshot arrived".into()))
-        } else {
-            None
-        };
-        if let Some(r) = done {
-            if !self.shot_quit {
-                // File ▸ Save screenshot: keep working
-                self.status = match r {
-                    Ok(p) => format!("saved {}", p.display()),
-                    Err(e) => e,
-                };
-                self.screenshot = None;
-                self.shot_requested = false;
-                self.frames = 0;
-                return;
-            }
-            if let Some(slot) = &self.result
-                && let Ok(mut g) = slot.lock()
-            {
-                *g = Some(r);
-            }
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
-    }
 }
 
 /// The curve at `x`; an x a rounding error past either end reads the end
@@ -1656,31 +1784,10 @@ fn value_text(v: f64, unit: &str) -> String {
     }
 }
 
-fn save_png(img: &egui::ColorImage, path: &Path) -> Result<(), String> {
-    use resvg::tiny_skia::{IntSize, Pixmap};
-    let [w, h] = img.size;
-    let mut data = Vec::with_capacity(w * h * 4);
-    for p in &img.pixels {
-        data.extend_from_slice(&[p.r(), p.g(), p.b(), p.a()]);
-    }
-    let size =
-        IntSize::from_wh(w as u32, h as u32).ok_or("empty screenshot")?;
-    let pix = Pixmap::from_vec(data, size).ok_or("bad screenshot size")?;
-    let png = pix
-        .encode_png()
-        .map_err(|e| format!("can't encode the screenshot: {e}"))?;
-    std::fs::write(path, png)
-        .map_err(|e| format!("can't write {}: {e}", path.display()))
-}
-
 impl XyApp {
-    /// File ▸ Open…: any file opens in a new window.
-    fn open_dialog(&mut self) {
-        if let Some(p) = crate::help::pick_waveform(Some(&self.file)) {
-            self.status = match crate::help::open_in_new_window(&p) {
-                Ok(()) => format!("opened {} in a new window", p.display()),
-                Err(e) => e,
-            };
+    fn screenshot_dialog(&mut self) {
+        if let Some(p) = crate::help::save_png_as(Some(&self.file)) {
+            self.shot.save(p);
         }
     }
 
@@ -1691,15 +1798,10 @@ impl XyApp {
         use crate::native_menu::Cmd;
         let mid = (self.u_lo + self.u_hi) / 2.0;
         match c {
-            Cmd::Open => self.open_dialog(),
-            Cmd::Screenshot => {
-                if let Some(p) = crate::help::save_png_as(Some(&self.file)) {
-                    self.screenshot = Some(p);
-                    self.shot_quit = false;
-                    self.shot_requested = false;
-                    self.frames = 58;
-                }
-            }
+            Cmd::Open => self.asks.push(Ask::Open),
+            Cmd::AddFiles => self.asks.push(Ask::AddFiles),
+            Cmd::CloseTab => self.asks.push(Ask::CloseTab),
+            Cmd::Screenshot => self.screenshot_dialog(),
             Cmd::Quit => {
                 ctx.send_viewport_cmd_to(
                     egui::ViewportId::ROOT,
@@ -1711,8 +1813,8 @@ impl XyApp {
             Cmd::Fit => self.fit(),
             Cmd::FitVertical => self.fit_vertical(),
             Cmd::ZoomBack => self.zoom_back(),
-            Cmd::Merge => self.merge_all(true),
-            Cmd::Split => self.merge_all(false),
+            Cmd::Merge => self.merge_in(self.active, true),
+            Cmd::Split => self.merge_in(self.active, false),
             Cmd::NewWindow => self.add_window(),
             Cmd::CloseWindow => self.close_window(self.active),
             Cmd::LogX => {
@@ -1735,10 +1837,15 @@ impl XyApp {
     fn export_window(&mut self, ctx: &egui::Context) {
         use crate::export::Range;
         use std::hash::{Hash, Hasher};
-        let series: Vec<Series> =
-            self.panels.iter().flat_map(Panel::by_unit).collect();
+        let series: Vec<Series> = self
+            .panels
+            .iter()
+            .filter(|p| p.window == self.active)
+            .flat_map(Panel::by_unit)
+            .collect();
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (
+            self.active,
             self.u_lo.to_bits(),
             self.u_hi.to_bits(),
             self.log,
@@ -1762,6 +1869,9 @@ impl XyApp {
                     _ => Some(view),
                 },
             };
+            if series.is_empty() {
+                return Err("nothing to export: add signals first".into());
+            }
             let title = o.title.trim();
             Ok(xy::svg(
                 plot,
@@ -1803,17 +1913,26 @@ impl XyApp {
                 .clicked()
             {
                 ui.close();
-                self.open_dialog();
+                self.asks.push(Ask::Open);
+            }
+            if ui.button("Add files to the list…").clicked() {
+                ui.close();
+                self.asks.push(Ask::AddFiles);
+            }
+            if ui
+                .add(
+                    egui::Button::new("Close tab")
+                        .shortcut_text(crate::help::cmd("W")),
+                )
+                .clicked()
+            {
+                ui.close();
+                self.asks.push(Ask::CloseTab);
             }
             ui.separator();
             if ui.button("Save screenshot…").clicked() {
                 ui.close();
-                if let Some(p) = crate::help::save_png_as(Some(&self.file)) {
-                    self.screenshot = Some(p);
-                    self.shot_quit = false;
-                    self.shot_requested = false;
-                    self.frames = 58;
-                }
+                self.screenshot_dialog();
             }
             if ui
                 .button("Export plot…")
@@ -1885,11 +2004,11 @@ impl XyApp {
             let (lo, _) = self.plot.x_range();
             ui.separator();
             if ui.button("Merge signals").clicked() {
-                self.merge_all(true);
+                self.merge_in(self.active, true);
                 ui.close();
             }
             if ui.button("Split merged signals").clicked() {
-                self.merge_all(false);
+                self.merge_in(self.active, false);
                 ui.close();
             }
             if ui
@@ -1936,8 +2055,144 @@ impl XyApp {
     }
 }
 
-impl eframe::App for XyApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+impl XyApp {
+    fn toolbar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.strong("rsvsim vision");
+            let name =
+                self.file.file_name().map_or_else(String::new, |f| {
+                    f.to_string_lossy().into_owned()
+                });
+            ui.label(
+                egui::RichText::new(format!(
+                    "{name} — {} ({})",
+                    self.plot.title, self.plot.analysis
+                ))
+                .color(p().dim),
+            );
+            ui.separator();
+            let mid = (self.u_lo + self.u_hi) / 2.0;
+            if ui.button("➕").on_hover_text("Zoom in (+)").clicked() {
+                self.zoom(0.5, mid);
+            }
+            if ui.button("➖").on_hover_text("Zoom out (-)").clicked() {
+                self.zoom(2.0, mid);
+            }
+            if ui
+                .button("Fit ↔")
+                .on_hover_text("Fit horizontal: whole sweep (F)")
+                .clicked()
+            {
+                self.fit();
+            }
+            if ui
+                .button("Fit ↕")
+                .on_hover_text(
+                    "Fit vertical: every panel back to its normal height (Shift+F)",
+                )
+                .clicked()
+            {
+                self.fit_vertical();
+            }
+            ui.separator();
+            if ui
+                .button("Merge")
+                .on_hover_text(
+                    "All signals in one panel, with an axis for each unit \
+                     (or drag one name onto another panel)",
+                )
+                .clicked()
+            {
+                self.merge_in(self.active, true);
+            }
+            if ui
+                .button("Split")
+                .on_hover_text("Each signal in its own panel")
+                .clicked()
+            {
+                self.merge_in(self.active, false);
+            }
+            if ui
+                .add_enabled(
+                    self.windows < MAX_WINDOWS,
+                    egui::Button::new("+ Window"),
+                )
+                .on_hover_text(
+                    "Another window beside these, with its own zoom and \
+                         cursors; click a window to use the toolbar for it",
+                )
+                .clicked()
+            {
+                self.add_window();
+            }
+            let (lo, _) = self.plot.x_range();
+            if lo > 0.0 && ui.checkbox(&mut self.log, "log x").changed() {
+                self.fit();
+            }
+            self.show_overview(ui);
+        });
+    }
+
+    /// The first signal of the framed window over the whole sweep, at the
+    /// right end of the toolbar.
+    fn show_overview(&mut self, ui: &egui::Ui) {
+        let panel = self.panels.iter().find(|p| p.window == self.active);
+        let (Some(r), Some((spec, series))) = (
+            crate::overview::place(ui),
+            panel.and_then(|p| p.parts.first()),
+        ) else {
+            return;
+        };
+        let axis = crate::overview::Axis {
+            full: self.full(),
+            view: (self.u_lo, self.u_hi),
+            cursors: [self.cursor_a, self.cursor_b]
+                .map(|c| c.map(|x| self.u(x))),
+        };
+        let log = self.log;
+        let u = |x: f64| match log {
+            true if x > 0.0 => x.log10(),
+            true => f64::NAN,
+            false => x,
+        };
+        (self.u_lo, self.u_hi) =
+            self.overview
+                .show_sweep(ui, r, spec, &series.curves, &u, axis);
+    }
+}
+
+impl Page for XyApp {
+    fn chrome(&mut self) -> Chrome<'_> {
+        Chrome {
+            settings: &mut self.settings,
+            shot: &mut self.shot,
+            native: &mut self.native,
+            help: &mut self.help_open,
+            about: &mut self.about_open,
+        }
+    }
+
+    fn asks(&mut self) -> Vec<Ask> {
+        std::mem::take(&mut self.asks)
+    }
+
+    fn say(&mut self, text: String) {
+        self.status = text;
+    }
+
+    fn filter(&mut self) -> &mut String {
+        &mut self.filter
+    }
+
+    fn hint(&self) -> &'static str {
+        "double-click or drag adds a panel; right-click for views"
+    }
+
+    fn signals(&mut self, ui: &mut egui::Ui) {
+        self.side(ui);
+    }
+
+    fn frame(&mut self, ctx: &egui::Context, mut nav: Option<&mut Nav>) {
         crate::icon::settle(ctx);
         self.settings.frame(ctx);
         self.history
@@ -1945,9 +2200,10 @@ impl eframe::App for XyApp {
         {
             use egui::{Key, KeyboardShortcut, Modifiers};
             let sc = |k| KeyboardShortcut::new(Modifiers::COMMAND, k);
-            let (open, quit, prefs) = ctx.input_mut(|i| {
+            let (open, close, quit, prefs) = ctx.input_mut(|i| {
                 (
                     i.consume_shortcut(&sc(Key::O)),
+                    i.consume_shortcut(&sc(Key::W)),
                     i.consume_shortcut(&sc(Key::Q)),
                     i.consume_shortcut(&sc(Key::Comma)),
                 )
@@ -1956,7 +2212,10 @@ impl eframe::App for XyApp {
                 self.settings.open = true;
             }
             if open {
-                self.open_dialog();
+                self.asks.push(Ask::Open);
+            }
+            if close {
+                self.asks.push(Ask::CloseTab);
             }
             if quit {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1965,7 +2224,7 @@ impl eframe::App for XyApp {
         self.keys(ctx);
         // row 1: the menu bar (at the top of the screen on macOS); row 2:
         // the header and view buttons
-        if self.native.active(ctx, crate::native_menu::Kind::Sweep) {
+        if self.native.active(ctx, crate::native_menu::Kind::Waves) {
             for c in self.native.activated() {
                 self.run_cmd(c, ctx);
             }
@@ -1982,90 +2241,18 @@ impl eframe::App for XyApp {
                     crate::native_menu::Cmd::ZoomBack => back,
                     crate::native_menu::Cmd::NewWindow => windows < MAX_WINDOWS,
                     crate::native_menu::Cmd::CloseWindow => windows > 1,
-                    _ => true,
+                    c => !TIME_ONLY.contains(&c),
                 },
                 crate::native_menu::typing(ctx),
             );
         } else {
-            egui::TopBottomPanel::top("xy_menubar").show(ctx, |ui| {
+            egui::TopBottomPanel::top("menubar").show(ctx, |ui| {
                 egui::MenuBar::new().ui(ui, |ui| self.menus(ui));
             });
         }
-        egui::TopBottomPanel::top("xy_toolbar").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.strong("rsvsim vision");
-                let name =
-                    self.file.file_name().map_or_else(String::new, |f| {
-                        f.to_string_lossy().into_owned()
-                    });
-                ui.label(
-                    egui::RichText::new(format!(
-                        "{name} — {} ({})",
-                        self.plot.title, self.plot.analysis
-                    ))
-                    .color(p().dim),
-                );
-                ui.separator();
-                let mid = (self.u_lo + self.u_hi) / 2.0;
-                if ui.button("➕").on_hover_text("Zoom in (+)").clicked() {
-                    self.zoom(0.5, mid);
-                }
-                if ui.button("➖").on_hover_text("Zoom out (-)").clicked() {
-                    self.zoom(2.0, mid);
-                }
-                if ui
-                    .button("Fit ↔")
-                    .on_hover_text("Fit horizontal: whole sweep (F)")
-                    .clicked()
-                {
-                    self.fit();
-                }
-                if ui
-                    .button("Fit ↕")
-                    .on_hover_text(
-                        "Fit vertical: every panel back to its normal height (Shift+F)",
-                    )
-                    .clicked()
-                {
-                    self.fit_vertical();
-                }
-                ui.separator();
-                if ui
-                    .button("Merge")
-                    .on_hover_text(
-                        "All signals in one panel, with an axis for each unit \
-                         (or drag one name onto another panel)",
-                    )
-                    .clicked()
-                {
-                    self.merge_all(true);
-                }
-                if ui
-                    .button("Split")
-                    .on_hover_text("Each signal in its own panel")
-                    .clicked()
-                {
-                    self.merge_all(false);
-                }
-                if ui
-                    .add_enabled(
-                        self.windows < MAX_WINDOWS,
-                        egui::Button::new("+ Window"),
-                    )
-                    .on_hover_text(
-                        "Another window beside these; drag signals between \
-                         them",
-                    )
-                    .clicked()
-                {
-                    self.add_window();
-                }
-                let (lo, _) = self.plot.x_range();
-                if lo > 0.0 && ui.checkbox(&mut self.log, "log x").changed() {
-                    self.fit();
-                }
-            });
-        });
+        egui::TopBottomPanel::top("toolbar").show(ctx, |ui| self.toolbar(ui));
+        let shot = &mut self.shot;
+        let mut msg = None;
         crate::help::help_window(
             ctx,
             &mut self.help_open,
@@ -2074,26 +2261,35 @@ impl eframe::App for XyApp {
                 &crate::help::XY_KEYS,
                 &crate::help::XY_PANELS,
             ],
-            &mut |_| {},
+            &mut |c| {
+                msg = msg.take().or(shot.step(c, "help"));
+            },
         );
-        crate::help::about_window(ctx, &mut self.about_open, &mut |_| {});
-        self.settings.window(ctx, &mut |_| {});
+        crate::help::about_window(ctx, &mut self.about_open, &mut |c| {
+            msg = msg.take().or(shot.step(c, "about"));
+        });
+        self.settings.window(ctx, &mut |c| {
+            msg = msg.take().or(shot.step(c, "settings"));
+        });
         self.export_window(ctx);
-        egui::TopBottomPanel::bottom("xy_status")
+        egui::TopBottomPanel::bottom("status")
             .show(ctx, |ui| self.status_bar(ui));
-        egui::SidePanel::left("xy_vectors")
+        egui::SidePanel::left("tree")
             .resizable(true)
-            .default_width(220.0)
+            .default_width(260.0)
             .min_width(160.0)
             .show(ctx, |ui| {
-                // keep the panel's width (default or dragged)
-                ui.set_min_width(ui.max_rect().width());
-                self.side(ui);
+                crate::tabs::side(ui, nav.as_deref_mut(), self);
             });
+        if let Some(nav) = nav {
+            nav.bar(ctx);
+        }
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| self.plots(ui));
-        self.screenshot_step(ctx);
+        if let Some(m) = msg.or(self.shot.step(ctx, "main")) {
+            self.status = m;
+        }
     }
 }
 
@@ -2118,16 +2314,14 @@ mod tests {
                    Flags: real\nNo. Variables: 2\nNo. Points: 2\nVariables:\n\
                    \t0\tv-sweep\tvoltage\n\t1\tv(e)\tvoltage\nValues:\n\
                    0\t0\n\t1\n1\t1\n\t2\n";
-        let d = tempfile::tempdir().unwrap();
-        let f = d.path().join("t.raw");
-        std::fs::write(&f, raw).unwrap();
-        let plot = xy_for(&f, None).unwrap().unwrap();
+        let plots = rsvsim_wave::raw::parse(raw.as_bytes()).unwrap();
+        let plot = XyPlot::from_raw(&plots[0]);
         let panels = vec![
             series("v(a)", "V", 1.0),
             series("i(b)", "A", 1.0),
             series("v(c)", "V", 2.0),
         ];
-        XyApp::new(plot, panels, f)
+        XyApp::new(plot, panels, "t.raw".into())
     }
 
     fn specs(a: &XyApp, window: usize) -> Vec<&str> {
@@ -2190,8 +2384,113 @@ mod tests {
         // from the list
         a.drop_on("v(e)".into(), None, Drop::Merge(2));
         assert_eq!(specs(&a, 1), ["v(c), v(e)"]);
+        // a closed window takes its panels along
         a.close_window(0);
-        assert_eq!(specs(&a, 0).len(), 3);
+        assert_eq!(specs(&a, 0), ["v(c), v(e)"]);
         assert_eq!(a.windows, 1);
+    }
+
+    #[test]
+    fn the_overview_chooses_the_visible_part() {
+        use egui::{Event, Modifiers, PointerButton, RawInput};
+        let mut a = app();
+        let go = |a: &mut XyApp, path: Option<(f32, f32)>| {
+            let ctx = egui::Context::default();
+            let w = crate::overview::MAX_W;
+            let at = |f: f32| Pos2::new(1400.0 - 8.0 - 4.0 - w + w * f, 16.0);
+            let press = |f: f32, pressed| Event::PointerButton {
+                pos: at(f),
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            let mut b = vec![vec![], vec![]];
+            if let Some((x, y)) = path {
+                b.push(vec![Event::PointerMoved(at(x))]);
+                b.push(vec![press(x, true)]);
+                b.push(vec![Event::PointerMoved(at(f32::midpoint(x, y)))]);
+                b.push(vec![Event::PointerMoved(at(y))]);
+                b.push(vec![press(y, false)]);
+            }
+            for (n, events) in b.into_iter().enumerate() {
+                let input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        Pos2::ZERO,
+                        Vec2::new(1400.0, 300.0),
+                    )),
+                    time: Some(n as f64 * 0.5),
+                    events,
+                    ..Default::default()
+                };
+                let _ = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| a.toolbar(ui));
+                });
+            }
+        };
+        let near = |a: &XyApp, lo: f64, hi: f64| {
+            assert!(
+                (a.u_lo - lo).abs() < 0.02 && (a.u_hi - hi).abs() < 0.02,
+                "{}..{}",
+                a.u_lo,
+                a.u_hi
+            );
+        };
+        // drawing alone changes nothing
+        go(&mut a, None);
+        assert_eq!((a.u_lo, a.u_hi), (0.0, 1.0));
+        go(&mut a, Some((0.0, 0.5)));
+        near(&a, 0.5, 1.0);
+        go(&mut a, Some((1.0, 0.75)));
+        near(&a, 0.5, 0.75);
+        go(&mut a, Some((0.6, 0.2)));
+        near(&a, 0.1, 0.35);
+        // no signals: no overview
+        a.panels.clear();
+        go(&mut a, Some((0.6, 0.2)));
+        near(&a, 0.1, 0.35);
+    }
+
+    #[test]
+    fn each_window_has_its_own_cursors() {
+        let mut a = app();
+        a.cursor_a = Some(0.25);
+        a.add_window();
+        assert_eq!((a.active, a.cursor_a), (1, None));
+        a.cursor_a = Some(0.75);
+        let l = a.layout();
+        let text = toml::to_string(&l).unwrap();
+        a.apply(&toml::from_str(&text).unwrap());
+        assert_eq!(a.layout().panes, l.panes);
+        a.use_window(0);
+        assert_eq!(a.cursor_a, Some(0.25));
+        a.use_window(1);
+        assert_eq!(a.cursor_a, Some(0.75));
+        a.close_window(1);
+        assert_eq!((a.windows, a.cursor_a), (1, Some(0.25)));
+    }
+
+    #[test]
+    fn each_window_has_its_own_zoom_and_panels() {
+        let mut a = app();
+        a.windows = 2;
+        a.panels[2].window = 1;
+        a.panels[2].size = 3.0;
+        a.zoom(0.5, 0.0);
+        a.merge_in(0, true);
+        a.fit_vertical();
+        assert_eq!(specs(&a, 0), ["v(a), i(b)"]);
+        assert_eq!((specs(&a, 1), a.panels[1].size), (vec!["v(c)"], 3.0));
+        a.active = 1;
+        a.use_window(1);
+        assert_eq!((a.u_lo, a.u_hi), (0.0, 1.0));
+        a.use_window(0);
+        assert_eq!((a.u_lo, a.u_hi), (0.0, 0.5));
+        a.active = 0;
+        let l = a.layout();
+        a.merge_in(0, false);
+        assert_eq!(specs(&a, 0), ["v(a)", "i(b)"]);
+        a.apply(&l);
+        assert_eq!(a.layout().panes, l.panes);
+        assert_eq!(a.u_hi, 0.5);
     }
 }

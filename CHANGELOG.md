@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.9
+
+- `rsvsim-vision`: tabs. Each file has a tab of its own, and each analysis of an ngspice raw file, with
+  its own windows, zoom and cursors. The left panel lists the files; "+ Add files", or dropping files on the
+  window, adds to the list. DC and AC no longer need a second window; right-click a tab to open it in one.
+- `rsvsim-vision`: right-click a file ▸ Reload reads it again after another simulation and keeps the layout.
+- `rsvsim-vision`: DC and AC plots have the overview in the toolbar too.
+- `rsvsim-vision`: windows are independent. Each has its own zoom, cursors A and B, Auto/Analog/Digital, log x, width
+  of the name column and "Zoom back"; the toolbar, menus, overview and Export are for the framed window. Closing a
+  window closes its signals with it.
+- `rsvsim-vision`: a signal can be shown in several windows of a tab.
+- `rsvsim-vision` takes several files; `--analysis 2` picks an analysis by its number.
+- `rsvsim-vision`: a line at the top of each window of an ngspice raw file names the analysis and when it ran,
+  for example `Transient analysis @2025-12-25 10:31:02`.
+
 ## 0.1.8
 
 - `rsvsim-vision`: drag the line between the names and the plot to change the width of the name
