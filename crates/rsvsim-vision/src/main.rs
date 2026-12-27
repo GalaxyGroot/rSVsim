@@ -269,7 +269,7 @@ fn run() -> Result<(), String> {
     }
     if let Some(p) = &a.export {
         let svg = m.export_svg(1200)?;
-        app::write_export(&svg, p)?;
+        app::write_export(&svg, p, Default::default())?;
         println!("wrote {}", p.display());
         return Ok(());
     }

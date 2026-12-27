@@ -187,8 +187,8 @@ Note that ngspice's own `.meas` reads an AC `v(out)` as its real part.
 ### Waveform window
 
 The window has a menu bar: File (Open…, Compare with…, Load log…, Save/Load session, Save
-screenshot… (PNG of the window), Export waves… (a window: format PDF, SVG, PostScript/EPS (all
-vector, text stays text) or PNG; range: current view, everything or cursors A–B; show cursors A and B; width; title;
+screenshot… (PNG of the window), Export waves… (a window: format PDF, SVG, EPS (a picture for LaTeX), PS (a page to print), all
+vector with real text, or PNG; page for PDF and PS: fit to plot, A4 or Letter, portrait or landscape; range: current view, everything or cursors A–B; show cursors A and B; width; title;
 with a preview), Quit), View (zoom, fit horizontal and vertical, zoom back, Analysis and Calculator panels, B lanes), Debug (with `--gui`) and Help
 (a keyboard-and-mouse reference, About). ⌘/Ctrl+O opens a file, ⌘/Ctrl+S saves the session.
 

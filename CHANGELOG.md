@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.10
+
+- EPS export fits a normal page (A4 and Letter): wide plots were cut off in viewers that ignore the size in the
+  file. A `.ps` file is now a document of its own that sets its page size.
+- `rsvsim-vision`: the Export window has EPS and PS as separate formats, and a Page line for PDF and PS: as large
+  as the plot, or A4 or Letter, portrait or landscape.
+- `rsvsim-vision`: the preview in the Export window fits the window, so the Export button is always visible.
+
 ## 0.1.9
 
 - `rsvsim-vision`: tabs. Each file has a tab of its own, and each analysis of an ngspice raw file, with

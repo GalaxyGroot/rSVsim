@@ -242,7 +242,7 @@ pub fn start(plot: XyPlot, o: Opts) -> Result<Option<XyApp>, String> {
                     .collect(),
             },
         );
-        crate::app::write_export(&svg, p)?;
+        crate::app::write_export(&svg, p, Default::default())?;
         println!("wrote {}", p.display());
         return Ok(None);
     }

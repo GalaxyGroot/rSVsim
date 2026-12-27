@@ -1,5 +1,5 @@
 //! File ▸ Export waves… / Export plot…: a window to choose the format (PDF,
-//! SVG, PostScript/EPS, PNG), the range, the width and the title, with a
+//! SVG, EPS, PostScript, PNG), the range, the width, the paper and the title, with a
 //! preview of the plot as it will be written.
 
 use std::{path::Path, sync::OnceLock};
@@ -7,24 +7,37 @@ use std::{path::Path, sync::OnceLock};
 use eframe::egui::{self, RichText};
 
 use crate::theme::p;
+use rsvsim_wave::vector::Sheet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Format {
     Pdf,
     Svg,
     Eps,
+    Ps,
     Png,
 }
 
 impl Format {
-    pub const ALL: [Format; 4] =
-        [Format::Pdf, Format::Svg, Format::Eps, Format::Png];
+    pub const ALL: [Format; 5] = [
+        Format::Pdf,
+        Format::Svg,
+        Format::Eps,
+        Format::Ps,
+        Format::Png,
+    ];
+
+    /// Whether the file can be a sheet of paper.
+    fn has_page(self) -> bool {
+        matches!(self, Format::Pdf | Format::Ps)
+    }
 
     pub fn ext(self) -> &'static str {
         match self {
             Format::Pdf => "pdf",
             Format::Svg => "svg",
             Format::Eps => "eps",
+            Format::Ps => "ps",
             Format::Png => "png",
         }
     }
@@ -33,7 +46,8 @@ impl Format {
         match self {
             Format::Pdf => "PDF",
             Format::Svg => "SVG",
-            Format::Eps => "PostScript (EPS)",
+            Format::Eps => "EPS",
+            Format::Ps => "PS",
             Format::Png => "PNG",
         }
     }
@@ -42,7 +56,8 @@ impl Format {
         match self {
             Format::Pdf => "vector, text stays text; for papers and slides",
             Format::Svg => "vector; for the web and drawing programs",
-            Format::Eps => "vector; for LaTeX and print",
+            Format::Eps => "vector; a picture for LaTeX",
+            Format::Ps => "vector; a page to print",
             Format::Png => "picture (2× resolution)",
         }
     }
@@ -57,6 +72,23 @@ pub enum Range {
     All,
     /// Between cursors A and B.
     Cursors,
+}
+
+/// The Page line: the paper.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Paper {
+    Plot,
+    A4,
+    Letter,
+}
+
+/// The sheet for the choices in the Page line.
+fn sheet(format: Format, paper: Paper, landscape: bool) -> Sheet {
+    match paper {
+        Paper::A4 if format.has_page() => Sheet::A4 { landscape },
+        Paper::Letter if format.has_page() => Sheet::Letter { landscape },
+        _ => Sheet::Plot,
+    }
 }
 
 /// What the plot is drawn with.
@@ -90,6 +122,8 @@ pub struct Subject<'a> {
 pub struct Export {
     pub open: bool,
     format: Format,
+    paper: Paper,
+    landscape: bool,
     opts: Opts,
     /// The options and data `key` the preview was drawn for.
     preview: Option<(Opts, u64, Result<egui::TextureHandle, String>)>,
@@ -101,6 +135,8 @@ impl Export {
         Export {
             open: false,
             format: Format::Pdf,
+            paper: Paper::Plot,
+            landscape: true,
             opts: Opts {
                 range: Range::View,
                 width: 1200,
@@ -152,6 +188,7 @@ impl Export {
         let mut export = false;
         let (format, opts, preview, msg) =
             (&mut self.format, &mut self.opts, &self.preview, &self.msg);
+        let (paper, landscape) = (&mut self.paper, &mut self.landscape);
         crate::window::host(
             ctx,
             "rsvsim-export",
@@ -235,6 +272,13 @@ impl Export {
                         });
                         ui.end_row();
                         ui.label(
+                            RichText::new("Page").strong().color(p().head),
+                        );
+                        ui.add_enabled_ui(format.has_page(), |ui| {
+                            page_line(ui, *format, paper, landscape);
+                        });
+                        ui.end_row();
+                        ui.label(
                             RichText::new("Title").strong().color(p().head),
                         );
                         ui.add(
@@ -248,15 +292,39 @@ impl Export {
                 ui.label(RichText::new("Preview").strong().color(p().head));
                 match preview.as_ref().map(|(_, _, t)| t) {
                     Some(Ok(t)) => {
-                        let w = ui.available_width().max(100.0);
-                        let size = t.size_vec2();
-                        let h = size.y * w / size.x.max(1.0);
+                        // the frame's lines and the button below stay
+                        // visible without scrolling
+                        let below = ui.spacing().interact_size.y
+                            + 3.0 * ui.spacing().item_spacing.y
+                            + 10.0;
+                        let room =
+                            ui.available_size() - egui::vec2(2.0, 2.0 + below);
+                        let plot = t.size_vec2();
+                        let on = sheet(*format, *paper, *landscape)
+                            .place(plot.x as f64, plot.y as f64);
+                        let page =
+                            egui::vec2(on.page.0 as f32, on.page.1 as f32);
+                        let size = preview_size(page, room);
                         egui::Frame::new()
                             .stroke(egui::Stroke::new(1.0_f32, p().grid))
                             .show(ui, |ui| {
-                                ui.add(
-                                    egui::Image::new(t)
-                                        .fit_to_exact_size(egui::vec2(w, h)),
+                                // the paper, with the plot where the file has it
+                                let (r, _) = ui.allocate_exact_size(
+                                    size,
+                                    egui::Sense::hover(),
+                                );
+                                ui.painter().rect_filled(
+                                    r,
+                                    0.0,
+                                    egui::Color32::WHITE,
+                                );
+                                let k = on.scale as f32 * size.x / page.x;
+                                egui::Image::new(t).paint_at(
+                                    ui,
+                                    egui::Rect::from_center_size(
+                                        r.center(),
+                                        plot * k,
+                                    ),
                                 );
                             });
                     }
@@ -276,10 +344,15 @@ impl Export {
                     {
                         export = true;
                     }
-                    match msg {
-                        Ok(t) => ui.label(RichText::new(t).color(p().dim)),
-                        Err(e) => ui.label(RichText::new(e).color(p().err)),
+                    let (t, color) = match msg {
+                        Ok(t) => (t, p().dim),
+                        Err(e) => (e, p().err),
                     };
+                    // a long path is cut off; hovering shows all of it
+                    ui.add(
+                        egui::Label::new(RichText::new(t).color(color))
+                            .truncate(),
+                    );
                 });
                 each_frame(ui.ctx());
             },
@@ -312,9 +385,45 @@ impl Export {
             path.set_extension(ext);
         }
         let text = svg(&self.opts)?;
-        crate::app::write_export(&text, &path)?;
+        let sheet = sheet(self.format, self.paper, self.landscape);
+        crate::app::write_export(&text, &path, sheet)?;
         Ok(format!("exported {}", path.display()))
     }
+}
+
+/// The choices of the Page line.
+fn page_line(
+    ui: &mut egui::Ui,
+    format: Format,
+    paper: &mut Paper,
+    landscape: &mut bool,
+) {
+    // a format without a page keeps the choice, but shows what it does
+    let mut plot = Paper::Plot;
+    let paper = if format.has_page() { paper } else { &mut plot };
+    ui.horizontal(|ui| {
+        for (v, t) in [
+            (Paper::Plot, "Fit to plot"),
+            (Paper::A4, "A4"),
+            (Paper::Letter, "Letter"),
+        ] {
+            ui.radio_value(paper, v, t)
+                .on_disabled_hover_text("For PDF and PS");
+        }
+        ui.add_space(12.0);
+        ui.add_enabled_ui(*paper != Paper::Plot, |ui| {
+            for (v, t) in [(false, "Portrait"), (true, "Landscape")] {
+                ui.radio_value(landscape, v, t)
+                    .on_disabled_hover_text("For A4 and Letter");
+            }
+        });
+    });
+}
+
+/// The size of a picture of `size` in `room`, with its shape kept.
+fn preview_size(size: egui::Vec2, room: egui::Vec2) -> egui::Vec2 {
+    let room = room.max(egui::vec2(100.0, 80.0));
+    size * (room.x / size.x.max(1.0)).min(room.y / size.y.max(1.0))
 }
 
 /// The SVG drawn as a picture at most `max_w` pixels wide (for the
@@ -368,12 +477,43 @@ mod tests {
     #[test]
     fn formats_have_extensions() {
         let exts: Vec<_> = Format::ALL.iter().map(|f| f.ext()).collect();
-        assert_eq!(exts, ["pdf", "svg", "eps", "png"]);
+        assert_eq!(exts, ["pdf", "svg", "eps", "ps", "png"]);
         // every extension is one `vector::encode` writes
         let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"></svg>";
         for e in exts {
-            assert!(rsvsim_wave::vector::encode(svg, e).is_ok(), "{e}");
+            assert!(
+                rsvsim_wave::vector::encode(svg, e, Sheet::Plot).is_ok(),
+                "{e}"
+            );
         }
+    }
+
+    #[test]
+    fn only_pdf_and_ps_have_paper() {
+        let a4 = Sheet::A4 { landscape: true };
+        for f in Format::ALL {
+            let paper = matches!(f, Format::Pdf | Format::Ps);
+            let want = if paper { a4 } else { Sheet::Plot };
+            assert_eq!(sheet(f, Paper::A4, true), want, "{f:?}");
+            assert_eq!(sheet(f, Paper::Plot, true), Sheet::Plot);
+        }
+    }
+
+    #[test]
+    fn preview_fits_the_window() {
+        let v = egui::vec2;
+        assert_eq!(
+            preview_size(v(900.0, 300.0), v(600.0, 400.0)),
+            v(600.0, 200.0)
+        );
+        assert_eq!(
+            preview_size(v(900.0, 900.0), v(600.0, 300.0)),
+            v(300.0, 300.0)
+        );
+        assert_eq!(
+            preview_size(v(900.0, 900.0), v(600.0, -50.0)),
+            v(80.0, 80.0)
+        );
     }
 
     #[test]

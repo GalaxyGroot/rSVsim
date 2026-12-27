@@ -10,6 +10,7 @@ use std::{
 };
 
 use rsvsim_toolchain::os;
+use rsvsim_wave::vector::Sheet;
 use serde_json::json;
 
 use crate::{
@@ -670,8 +671,9 @@ fn write_plot(
         "svg" => svg().into_bytes(),
         "html" | "htm" => html().into_bytes(),
         "png" => plot::png(&svg(), 2.0)?,
-        "pdf" => rsvsim_wave::vector::pdf(&svg())?,
-        "ps" | "eps" => rsvsim_wave::vector::ps(&svg())?,
+        "pdf" => rsvsim_wave::vector::pdf(&svg(), Sheet::Plot)?,
+        "ps" => rsvsim_wave::vector::ps(&svg(), Sheet::Plot)?,
+        "eps" => rsvsim_wave::vector::eps(&svg())?,
         _ => {
             return Err(format!(
                 "{}: the output must end in .svg, .pdf, .ps, .eps, .png or .html",
@@ -892,8 +894,13 @@ pub fn plot(g: Global, o: PlotOpts) -> CmdResult {
         "svg" => plot::svg(&lanes, &opts).into_bytes(),
         "html" | "htm" => plot::html(&lanes, &opts).into_bytes(),
         "png" => plot::png(&plot::svg(&lanes, &opts), 2.0)?,
-        "pdf" => rsvsim_wave::vector::pdf(&plot::svg(&lanes, &opts))?,
-        "ps" | "eps" => rsvsim_wave::vector::ps(&plot::svg(&lanes, &opts))?,
+        "pdf" => {
+            rsvsim_wave::vector::pdf(&plot::svg(&lanes, &opts), Sheet::Plot)?
+        }
+        "ps" => {
+            rsvsim_wave::vector::ps(&plot::svg(&lanes, &opts), Sheet::Plot)?
+        }
+        "eps" => rsvsim_wave::vector::eps(&plot::svg(&lanes, &opts))?,
         _ => {
             return Err(format!(
                 "{}: the output must end in .svg, .pdf, .ps, .eps, .png or .html",

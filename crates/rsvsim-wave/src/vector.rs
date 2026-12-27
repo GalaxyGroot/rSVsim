@@ -563,13 +563,71 @@ fn draw(page: &Page, ps: bool) -> String {
     s
 }
 
-/// An SVG plot in the format of a file extension (`svg`, `pdf`, `ps`/`eps`,
-/// `png`), for File ▸ Export in rsvsim-vision.
-pub fn encode(svg: &str, ext: &str) -> Result<Vec<u8>, String> {
+/// The paper of a PDF or PostScript plot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Sheet {
+    /// As large as the plot.
+    #[default]
+    Plot,
+    A4 {
+        landscape: bool,
+    },
+    Letter {
+        landscape: bool,
+    },
+}
+
+/// A plot on its page, in points: scaled, then with its lower left corner
+/// at `at`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placed {
+    pub page: (f64, f64),
+    pub scale: f64,
+    pub at: (f64, f64),
+}
+
+impl Sheet {
+    /// Around the plot on a sheet of paper: half an inch.
+    const MARGIN: f64 = 36.0;
+
+    /// Where a plot of `w` by `h` goes: in the middle of the paper, as
+    /// large as fits.
+    pub fn place(self, w: f64, h: f64) -> Placed {
+        let (short, long, landscape) = match self {
+            Sheet::Plot => {
+                return Placed {
+                    page: (w, h),
+                    scale: 1.0,
+                    at: (0.0, 0.0),
+                };
+            }
+            Sheet::A4 { landscape } => (595.0, 842.0, landscape),
+            Sheet::Letter { landscape } => (612.0, 792.0, landscape),
+        };
+        let (pw, ph) = if landscape {
+            (long, short)
+        } else {
+            (short, long)
+        };
+        let scale =
+            ((pw - 2.0 * Self::MARGIN) / w).min((ph - 2.0 * Self::MARGIN) / h);
+        Placed {
+            page: (pw, ph),
+            scale,
+            at: ((pw - w * scale) / 2.0, (ph - h * scale) / 2.0),
+        }
+    }
+}
+
+/// An SVG plot in the format of a file extension (`svg`, `pdf`, `ps`, `eps`,
+/// `png`), for File ▸ Export in rsvsim-vision. `sheet` is for PDF and
+/// PostScript; the others are as large as the plot.
+pub fn encode(svg: &str, ext: &str, sheet: Sheet) -> Result<Vec<u8>, String> {
     match ext.to_ascii_lowercase().as_str() {
         "svg" => Ok(svg.as_bytes().to_vec()),
-        "pdf" => pdf(svg),
-        "ps" | "eps" => ps(svg),
+        "pdf" => pdf(svg, sheet),
+        "ps" => ps(svg, sheet),
+        "eps" => eps(svg),
         #[cfg(feature = "png")]
         "png" => crate::plot::png(svg, 2.0),
         other => Err(format!(
@@ -583,10 +641,20 @@ const FONTS: [Font; 4] =
 
 /// A one-page PDF of an SVG plot from [`crate::plot::svg`] or
 /// [`crate::xy::svg`].
-pub fn pdf(svg: &str) -> Result<Vec<u8>, String> {
+pub fn pdf(svg: &str, sheet: Sheet) -> Result<Vec<u8>, String> {
     let page = parse(svg)?;
-    let content = draw(&page, false);
-    let (w, h) = (f(page.w * PT), f(page.h * PT));
+    let on = sheet.place(page.w * PT, page.h * PT);
+    let mut content = String::new();
+    if sheet != Sheet::Plot {
+        content = format!(
+            "{0:.6} 0 0 {0:.6} {1} {2} cm\n",
+            on.scale,
+            f(on.at.0),
+            f(on.at.1)
+        );
+    }
+    content += &draw(&page, false);
+    let (w, h) = (f(on.page.0), f(on.page.1));
     let mut objs: Vec<String> = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
@@ -636,16 +704,43 @@ pub fn pdf(svg: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// A one-page PostScript (also EPS) file of an SVG plot.
-pub fn ps(svg: &str) -> Result<Vec<u8>, String> {
+/// The largest EPS plot, in points: it fits both A4 and US Letter.
+const EPS_PAGE: (f64, f64) = (595.0, 792.0);
+
+/// An EPS file of an SVG plot: a picture for another document. A plot larger
+/// than a page is scaled down to it: an EPS file can't set the page, and
+/// programs that ignore its bounding box draw it on a normal one and would
+/// cut the rest off.
+pub fn eps(svg: &str) -> Result<Vec<u8>, String> {
     let page = parse(svg)?;
-    let (w, h) = ((page.w * PT).ceil(), (page.h * PT).ceil());
+    let (w, h) = (page.w * PT, page.h * PT);
+    let scale = (EPS_PAGE.0 / w).min(EPS_PAGE.1 / h).min(1.0);
+    let on = Placed {
+        page: (w * scale, h * scale),
+        scale,
+        at: (0.0, 0.0),
+    };
+    Ok(postscript(&page, on, true))
+}
+
+/// A one-page PostScript document of an SVG plot on `sheet`.
+pub fn ps(svg: &str, sheet: Sheet) -> Result<Vec<u8>, String> {
+    let page = parse(svg)?;
+    let on = sheet.place(page.w * PT, page.h * PT);
+    Ok(postscript(&page, on, false))
+}
+
+fn postscript(page: &Page, on: Placed, eps: bool) -> Vec<u8> {
+    let (w, h) = on.page;
     let mut s = format!(
-        "%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 {w} {h}\n%%HiResBoundingBox: 0 0 {} {}\n\
+        "%!PS-Adobe-3.0{}\n%%BoundingBox: 0 0 {} {}\n%%HiResBoundingBox: 0 0 {} {}\n\
          %%Creator: rsvsim {}\n%%DocumentNeededResources: font Courier Courier-Bold Helvetica Helvetica-Bold\n\
          %%Pages: 1\n%%EndComments\n%%BeginProlog\n",
-        f(page.w * PT),
-        f(page.h * PT),
+        if eps { " EPSF-3.0" } else { "" },
+        w.ceil(),
+        h.ceil(),
+        f(w),
+        f(h),
         env!("CARGO_PKG_VERSION")
     );
     // the standard fonts in ISO Latin-1, so µ and ° show
@@ -657,13 +752,26 @@ pub fn ps(svg: &str) -> Result<Vec<u8>, String> {
             i = ft.index()
         );
     }
-    // no setpagedevice: an EPS file must not set the page; the bounding
-    // box gives its size
-    s += "%%EndProlog\n%%Page: 1 1\n";
+    s += "%%EndProlog\n";
+    // an EPS file must not set the page; the bounding box gives its size
+    if !eps {
+        s += &format!(
+            "%%BeginSetup\n<< /PageSize [{} {}] >> setpagedevice\n%%EndSetup\n",
+            f(w),
+            f(h)
+        );
+    }
+    s += "%%Page: 1 1\n";
+    if on.at != (0.0, 0.0) {
+        s += &format!("{} {} translate\n", f(on.at.0), f(on.at.1));
+    }
+    if on.scale != 1.0 {
+        s += &format!("{:.6} dup scale\n", on.scale);
+    }
     s += "1 setlinejoin\n";
-    s += &draw(&page, true);
+    s += &draw(page, true);
     s += "showpage\n%%Trailer\n%%EOF\n";
-    Ok(s.into_bytes())
+    s.into_bytes()
 }
 
 #[cfg(test)]
@@ -726,7 +834,7 @@ mod tests {
 
     #[test]
     fn pdf_is_well_formed() {
-        let b = pdf(SVG).unwrap();
+        let b = pdf(SVG, Sheet::Plot).unwrap();
         // one char per byte, so string offsets are file offsets
         let s: String = b
             .iter()
@@ -753,8 +861,55 @@ mod tests {
     }
 
     #[test]
+    fn eps_fits_a_page() {
+        let plot = |w: u32, h: u32| {
+            let svg = format!(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\" \
+                 viewBox=\"0 0 {w} {h}\"><line x1=\"0\" y1=\"5\" x2=\"9\" y2=\"5\" stroke=\"#000000\"/></svg>"
+            );
+            String::from_utf8(eps(&svg).unwrap()).unwrap()
+        };
+        // 1200 px are 900 pt, wider than any normal page
+        let wide = plot(1200, 320);
+        assert!(wide.contains("%%BoundingBox: 0 0 595 159\n"), "{wide}");
+        assert!(wide.contains("0.661111 dup scale\n"));
+        let tall = plot(400, 4000);
+        assert!(tall.contains("%%BoundingBox: 0 0 80 792\n"), "{tall}");
+        assert!(!plot(700, 300).contains("dup scale"));
+    }
+
+    #[test]
+    fn plots_on_paper() {
+        let on = Sheet::A4 { landscape: true }.place(300.0, 75.0);
+        assert_eq!(on.page, (842.0, 595.0));
+        assert!((on.at.0 - 36.0).abs() < 1e-9);
+        assert!((on.scale - 770.0 / 300.0).abs() < 1e-9);
+        // a tall plot is limited by the height
+        let on = Sheet::Letter { landscape: false }.place(100.0, 7200.0);
+        assert_eq!((on.page, on.scale), ((612.0, 792.0), 0.1));
+        assert!((on.at.1 - 36.0).abs() < 1e-9);
+
+        let sheet = Sheet::A4 { landscape: true };
+        let s = String::from_utf8(ps(SVG, sheet).unwrap()).unwrap();
+        assert!(s.starts_with("%!PS-Adobe-3.0\n%%BoundingBox: 0 0 842 595\n"));
+        assert!(s.contains("<< /PageSize [842 595] >> setpagedevice"));
+        assert!(s.contains("translate\n2.566667 dup scale\n"));
+        let s = pdf(SVG, sheet).unwrap();
+        let s = String::from_utf8_lossy(&s);
+        assert!(s.contains("/MediaBox [0 0 842 595]"));
+        assert!(s.contains("2.566667 0 0 2.566667 36 "));
+        // as large as the plot
+        let s = String::from_utf8(ps(SVG, Sheet::Plot).unwrap()).unwrap();
+        assert!(s.contains("/PageSize [300 75]") && !s.contains("scale\n"));
+        // an EPS file has no paper
+        let e = encode(SVG, "eps", sheet).unwrap();
+        assert_eq!(e, eps(SVG).unwrap());
+        assert!(!String::from_utf8(e).unwrap().contains("setpagedevice"));
+    }
+
+    #[test]
     fn ps_is_eps() {
-        let b = ps(SVG).unwrap();
+        let b = eps(SVG).unwrap();
         let s = String::from_utf8(b).unwrap();
         assert!(s.starts_with(
             "%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 300 75\n"

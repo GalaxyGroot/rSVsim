@@ -3384,12 +3384,16 @@ fn grab_screen(
 }
 
 /// Write an SVG plot to `path` in the format of its extension.
-pub fn write_export(svg: &str, path: &std::path::Path) -> Result<(), String> {
+pub fn write_export(
+    svg: &str,
+    path: &std::path::Path,
+    sheet: rsvsim_wave::vector::Sheet,
+) -> Result<(), String> {
     let ext = path
         .extension()
         .map(|e| e.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let bytes = rsvsim_wave::vector::encode(svg, &ext)?;
+    let bytes = rsvsim_wave::vector::encode(svg, &ext, sheet)?;
     std::fs::write(path, bytes)
         .map_err(|e| format!("can't write {}: {e}", path.display()))
 }
