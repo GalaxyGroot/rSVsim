@@ -798,7 +798,7 @@ impl Session {
 /// `rsvsim debug --gui`: build here (errors show in the terminal), then
 /// open `rsvsim-vision --live`, which runs `rsvsim debug --machine` with the
 /// same arguments and drives it.
-fn gui(g: Global, build: &BuildArgs) -> CmdResult {
+pub fn gui(g: Global, build: &BuildArgs, mcp: Option<u16>) -> CmdResult {
     let config = sim::load_config()?;
     if sim::use_docker(&config, build.backend) {
         return Err(
@@ -816,8 +816,12 @@ fn gui(g: Global, build: &BuildArgs) -> CmdResult {
     let me = std::env::current_exe()
         .map_err(|e| format!("can't find the rsvsim program: {e}"))?;
     let child_args = machine_args(std::env::args().skip(1));
+    if !g.json {
+        eprintln!("opening the debugger in rsvsim-vision");
+    }
     let status = Command::new(&program)
         .arg("--live")
+        .args(mcp.map(wave::serve_arg))
         .arg("--")
         .arg(&me)
         .args(&child_args)
@@ -839,10 +843,10 @@ fn machine_args(args: impl Iterator<Item = String>) -> Vec<String> {
         if !sim_part && a == "--" {
             sim_part = true;
         }
-        if !sim_part && a == "--gui" {
-            out.push("--machine".to_string());
-        } else {
+        if sim_part || !(a == "--gui" || a.starts_with("--mcp-serve")) {
             out.push(a);
+        } else if a == "--gui" {
+            out.push("--machine".to_string());
         }
     }
     out
@@ -854,11 +858,7 @@ pub fn run(
     commands: Option<&Path>,
     sim_args: &[String],
     machine: bool,
-    open_gui: bool,
 ) -> CmdResult {
-    if open_gui {
-        return gui(g, build);
-    }
     let config = sim::load_config()?;
     if sim::use_docker(&config, build.backend) {
         return Err(
@@ -1049,8 +1049,16 @@ mod tests {
 
     #[test]
     fn gui_becomes_machine_but_not_after_dashes() {
-        let args =
-            ["debug", "--gui", "-x", "c.txt", "--", "--gui"].map(String::from);
+        let args = [
+            "debug",
+            "--gui",
+            "--mcp-serve=8123",
+            "-x",
+            "c.txt",
+            "--",
+            "--gui",
+        ]
+        .map(String::from);
         assert_eq!(
             machine_args(args.into_iter()),
             ["debug", "--machine", "-x", "c.txt", "--", "--gui"]

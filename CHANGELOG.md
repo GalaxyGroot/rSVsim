@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.11
+
+- `rsvsim mcp`: an MCP server for Claude Code and other clients. Its tool runs any rsvsim command (run, lint, spice,
+  plot, calc, ...) in a folder and returns the output.
+- `rsvsim-vision`: File ▸ MCP Server lets a client work in the open window: files and tabs, signals, zoom, cursors,
+  values, the calculator, the debugger, and pictures of the window. Start and Stop, with a port of your choice;
+  `--mcp-serve[=PORT]` starts it with the window (also `rsvsim vision` and `rsvsim debug --gui`). It listens on this
+  computer only and needs a token. Clients connect with `rsvsim mcp --attach`.
+
 ## 0.1.10
 
 - EPS export fits a normal page (A4 and Letter): wide plots were cut off in viewers that ignore the size in the

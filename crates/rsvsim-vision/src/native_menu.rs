@@ -29,6 +29,7 @@ pub enum Cmd {
     LoadSession,
     Screenshot,
     Export,
+    Mcp,
     Quit,
     ZoomIn,
     ZoomOut,
@@ -143,6 +144,8 @@ pub fn plan(kind: Kind) -> Vec<Menu> {
     file.push(Entry::Sep);
     file.push(item(Cmd::Screenshot, "Save screenshot…", None));
     file.push(item(Cmd::Export, "Export waves…", None));
+    file.push(Entry::Sep);
+    file.push(item(Cmd::Mcp, "MCP Server…", None));
 
     let mut view = vec![
         item(Cmd::ZoomIn, "Zoom in", Some(Key::Char('+'))),

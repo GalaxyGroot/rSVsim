@@ -20,6 +20,7 @@ rsvsim-project.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 rsvsim-wave.workspace = true
+rsvsim-mcp.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

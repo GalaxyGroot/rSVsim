@@ -265,6 +265,33 @@ phase; double-click a vector to add it, right-click for dB/phase/magnitude/real/
 On Linux the window needs X11 or Wayland (any desktop has them); `rsvsim` itself doesn't.
 `rsvsim wave` also uses `rsvsim-vision` when neither Surfer nor GTKWave is installed.
 
+### MCP server
+
+Claude Code and other MCP clients can use rsvsim in two ways:
+
+- **Commands**: `claude mcp add rsvsim --scope user -- rsvsim mcp`. The tool `run_command` runs any rsvsim command in
+  the folder it is given and returns the output. Commands that wait for you or never end are refused (`config edit`,
+  `--watch`).
+- **Your window**: `claude mcp add rsvsim-window --scope user -- rsvsim mcp --attach`. The client works in the
+  rsvsim-vision window you have open, and you see every change. Start the server first: File ▸ MCP Server ▸ Start
+  (leave Port empty, or choose one), or open the window with `rsvsim vision --mcp-serve` or
+  `rsvsim debug --gui --mcp-serve` (`--mcp-serve=8123` for a fixed port). With several windows, the one started last
+  is used; `--attach rsvsim-vision-<pid>` chooses one.
+
+| Tool in the window | |
+|---|---|
+| `vision_status`, `list_signals`, `window_image` | what is open and shown; a picture of the window |
+| `open_file`, `show_tab` | files and tabs; a file that is open is read again |
+| `add_signals`, `remove_signals`, `zoom`, `set_cursors` | what the window shows |
+| `read_values`, `calculate` | values at a time; the calculator |
+| `compare_file`, `export_waves`, `run_menu` | compare two runs; write a plot; any other menu entry |
+| `debug_command` | the debugger's console (`rsvsim debug --gui`) |
+| `run_command` | any rsvsim command, apart from the window |
+
+The window's server is off until you start it, listens on 127.0.0.1 only, and takes one client at a time. A client
+needs the token in `~/.rsvsim/mcp`, which only you can read and which is deleted when the server stops. A client that
+has it can run rsvsim commands as you. No picture can be taken while the window is minimized.
+
 ### Rust tests
 
 The `rsvsim` library (forked from [Marlin](https://github.com/ethanuppal/marlin)) turns HDL

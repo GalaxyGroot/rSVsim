@@ -411,7 +411,12 @@ impl App {
     }
 
     /// Started without a file, and none opened yet.
-    fn no_file(&self) -> bool {
+    /// The status bar's text.
+    pub fn status(&self) -> &str {
+        &self.status
+    }
+
+    pub fn no_file(&self) -> bool {
         self.live.is_none() && self.m.source.path().as_os_str().is_empty()
     }
 
@@ -440,16 +445,20 @@ impl App {
     fn compare_dialog(&mut self) {
         let start = self.m.source.path().to_path_buf();
         if let Some(p) = crate::help::pick_waveform(Some(&start)) {
-            self.ui.compare_path = p.display().to_string();
-            self.ui.compare_msg =
-                self.m.open_compare(&p).map(|()| String::new());
-            self.status = match &self.ui.compare_msg {
-                Ok(_) => format!("comparing with {}", p.display()),
-                Err(e) => e.clone(),
-            };
-            self.ui.show = true;
-            self.ui.show_b = true;
+            self.compare_with(&p);
         }
+    }
+
+    /// Mark the differences to another file, in the Analysis panel too.
+    pub fn compare_with(&mut self, p: &std::path::Path) {
+        self.ui.compare_path = p.display().to_string();
+        self.ui.compare_msg = self.m.open_compare(p).map(|()| String::new());
+        self.status = match &self.ui.compare_msg {
+            Ok(_) => format!("comparing with {}", p.display()),
+            Err(e) => e.clone(),
+        };
+        self.ui.show = true;
+        self.ui.show_b = true;
     }
 
     /// File ▸ Load log…
@@ -500,6 +509,7 @@ impl App {
             Cmd::LoadSession => self.load_session(),
             Cmd::Screenshot => self.screenshot_dialog(),
             Cmd::Export => self.export.open = true,
+            Cmd::Mcp => self.asks.push(Ask::Mcp),
             Cmd::Quit => {
                 ctx.send_viewport_cmd_to(
                     egui::ViewportId::ROOT,
@@ -592,7 +602,6 @@ impl App {
         ctx: &egui::Context,
         each_frame: &mut dyn FnMut(&egui::Context),
     ) {
-        use crate::export::Range;
         use std::hash::{Hash, Hasher};
         let m = &self.m;
         // what the plot shows: zoom, lanes, cursors, the end of a live run
@@ -611,31 +620,7 @@ impl App {
         }
         let cursors = m.cursor_a.is_some() && m.cursor_b.is_some();
         let start = m.source.path().to_path_buf();
-        let svg = |o: &crate::export::Opts| {
-            let (from, to) = match o.range {
-                Range::View => (m.view.from, m.view.to),
-                Range::All => (0.0, m.end as f64),
-                Range::Cursors => match (m.cursor_a, m.cursor_b) {
-                    (Some(a), Some(b)) => (a.min(b) as f64, a.max(b) as f64),
-                    _ => (m.view.from, m.view.to),
-                },
-            };
-            let marks: Vec<(Zs, String)> = if o.cursors {
-                [(m.cursor_a, "A"), (m.cursor_b, "B")]
-                    .into_iter()
-                    .filter_map(|(t, l)| Some((t?, l.to_string())))
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            m.export_range(
-                Some(m.active),
-                (from, to),
-                o.width,
-                &o.title,
-                &marks,
-            )
-        };
+        let svg = |o: &crate::export::Opts| export_svg(m, o);
         let subject = crate::export::Subject {
             kind: "waves",
             data: h.finish(),
@@ -730,6 +715,17 @@ impl App {
                 self.export.open = true;
             }
             ui.separator();
+            if ui
+                .button("MCP Server…")
+                .on_hover_text(
+                    "Let Claude Code and other MCP clients work in this \
+                     window",
+                )
+                .clicked()
+            {
+                ui.close();
+                self.asks.push(Ask::Mcp);
+            }
             if ui
                 .add(
                     egui::Button::new("Preferences…")
@@ -3354,6 +3350,31 @@ fn scope_ui(
     }
 }
 
+/// The framed window's lanes as an SVG plot.
+pub fn export_svg(
+    m: &Model,
+    o: &crate::export::Opts,
+) -> Result<String, String> {
+    use crate::export::Range;
+    let (from, to) = match o.range {
+        Range::View => (m.view.from, m.view.to),
+        Range::All => (0.0, m.end as f64),
+        Range::Cursors => match (m.cursor_a, m.cursor_b) {
+            (Some(a), Some(b)) => (a.min(b) as f64, a.max(b) as f64),
+            _ => (m.view.from, m.view.to),
+        },
+    };
+    let marks: Vec<(Zs, String)> = if o.cursors {
+        [(m.cursor_a, "A"), (m.cursor_b, "B")]
+            .into_iter()
+            .filter_map(|(t, l)| Some((t?, l.to_string())))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    m.export_range(Some(m.active), (from, to), o.width, &o.title, &marks)
+}
+
 /// The screen area `rect` (points) as a PNG, with macOS `screencapture`.
 fn grab_screen(
     rect: Option<egui::Rect>,
@@ -3402,6 +3423,11 @@ fn save_png(
     img: &egui::ColorImage,
     path: &std::path::Path,
 ) -> Result<(), String> {
+    std::fs::write(path, png(img)?)
+        .map_err(|e| format!("can't write {}: {e}", path.display()))
+}
+
+pub fn png(img: &egui::ColorImage) -> Result<Vec<u8>, String> {
     use resvg::tiny_skia::{IntSize, Pixmap};
     let [w, h] = img.size;
     let mut data = Vec::with_capacity(w * h * 4);
@@ -3411,11 +3437,8 @@ fn save_png(
     let size =
         IntSize::from_wh(w as u32, h as u32).ok_or("empty screenshot")?;
     let pix = Pixmap::from_vec(data, size).ok_or("bad screenshot size")?;
-    let png = pix
-        .encode_png()
-        .map_err(|e| format!("can't encode the screenshot: {e}"))?;
-    std::fs::write(path, png)
-        .map_err(|e| format!("can't write {}: {e}", path.display()))
+    pix.encode_png()
+        .map_err(|e| format!("can't encode the screenshot: {e}"))
 }
 
 impl Page for App {
@@ -3435,6 +3458,14 @@ impl Page for App {
 
     fn say(&mut self, text: String) {
         self.status = text;
+    }
+
+    fn menu(&mut self, c: crate::native_menu::Cmd, ctx: &egui::Context) {
+        self.run_cmd(c, ctx);
+    }
+
+    fn menu_state(&self, c: crate::native_menu::Cmd) -> (bool, bool) {
+        (self.enabled(c), self.checked(c))
     }
 
     fn filter(&mut self) -> &mut String {

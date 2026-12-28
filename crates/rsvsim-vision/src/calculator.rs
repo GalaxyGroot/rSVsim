@@ -225,6 +225,16 @@ impl Calculator {
         self.done = true;
     }
 
+    /// What the last calculation gave.
+    pub fn answer(&self) -> Result<String, String> {
+        match (&self.msg, self.history.first()) {
+            (Ok(m), Some(h)) if m.is_empty() => {
+                Ok(format!("{} = {}", h.formula, h.text))
+            }
+            (m, _) => m.clone(),
+        }
+    }
+
     /// Draw a formula as a new lane.
     pub fn plot(&mut self, m: &mut Model, name: &str, formula: &str) {
         let formula = formula.trim();

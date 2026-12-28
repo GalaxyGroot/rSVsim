@@ -165,6 +165,8 @@ pub struct State {
     pub slot: u64,
     pub running: bool,
     pub console: Vec<(Kind, String)>,
+    /// How many lines the console ever had (old ones are dropped).
+    pub logged: usize,
     pub points: Vec<Point>,
     /// The last stop's reason, and `$stop`'s source location.
     pub reason: String,
@@ -201,6 +203,7 @@ impl State {
             slot: 0,
             running: true,
             console: Vec::new(),
+            logged: 0,
             points: Vec::new(),
             reason: String::new(),
             stop_at: None,
@@ -215,6 +218,7 @@ impl State {
 
     fn log(&mut self, kind: Kind, text: String) {
         self.console.push((kind, text));
+        self.logged += 1;
         // keep the console bounded
         if self.console.len() > 5000 {
             self.console.drain(..1000);

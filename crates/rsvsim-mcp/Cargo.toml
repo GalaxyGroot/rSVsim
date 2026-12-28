@@ -1,0 +1,15 @@
+[package]
+name = "rsvsim-mcp"
+description = "MCP server for rsvsim: its commands, and an open rsvsim-vision window"
+license = "MPL-2.0" # U3
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+rsvsim-toolchain.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

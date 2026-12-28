@@ -336,6 +336,7 @@ pub fn run(g: Global, o: SpiceOpts) -> CmdResult {
                 compare: None,
                 log: None,
                 analysis: None,
+                mcp_serve: None,
             },
         );
     }

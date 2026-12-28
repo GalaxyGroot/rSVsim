@@ -138,6 +138,10 @@ pub const FILES: Section = Section {
             "Lanes, styles, view, cursors, derived signals, compared file and log in <file>.vision.toml (loaded automatically next time)",
         ),
         ("File > Save screenshot…", "The window as a PNG"),
+        (
+            "File > MCP Server…",
+            "Start lets Claude Code and other MCP clients work in this window: open files, add signals, zoom, measure, take pictures",
+        ),
     ],
 };
 

@@ -14,12 +14,13 @@ members = [
   "crates/rsvsim-cond",
   "crates/rsvsim-debug",
   "crates/rsvsim-wave",
+  "crates/rsvsim-mcp",
   "crates/rsvsim-vision",
   "crates/rsvsim-cli",
 ]
 
 [workspace.package]
-version = "0.1.10"
+version = "0.1.11"
 edition = "2024"
 rust-version = "1.88"
 publish = false                                      # until U5
@@ -63,6 +64,7 @@ resvg = { version = "=0.50.0", default-features = false, features = ["text", "sy
 rsvsim-cond = { path = "crates/rsvsim-cond" }
 rsvsim-debug = { path = "crates/rsvsim-debug" }
 rsvsim-hdl = { path = "crates/rsvsim-hdl" }
+rsvsim-mcp = { path = "crates/rsvsim-mcp" }
 rsvsim-wave = { path = "crates/rsvsim-wave" }
 rsvsim-project = { path = "crates/rsvsim-project" }
 rsvsim-random = { path = "crates/rsvsim-random" }

@@ -107,6 +107,7 @@ Something missing? `rsvsim doctor` tells you what, and how to fix it.
 | `rsvsim plot` | waveforms as PNG, SVG, PDF or HTML |
 | `rsvsim calc` | a calculator for signals: RMS, frequency, rise time, delay and more |
 | `rsvsim spice` | run ngspice circuits and plot the results |
+| `rsvsim mcp` | an MCP server: Claude Code and other AI tools run the commands and work in the waveform window |
 
 You can also test your HDL modules from Rust.
 

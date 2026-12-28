@@ -207,6 +207,23 @@ pub enum Command {
         /// name (default: tran if present, else the first with data).
         #[arg(long)]
         analysis: Option<String>,
+        /// Let MCP clients work in the window, on this port of 127.0.0.1
+        /// (without one: the system chooses). See `rsvsim help mcp`.
+        #[arg(
+            long,
+            value_name = "PORT",
+            num_args = 0..=1,
+            require_equals = true,
+            default_missing_value = "0"
+        )]
+        mcp_serve: Option<u16>,
+    },
+    /// Let Claude Code and other MCP clients run rsvsim, or use its window.
+    Mcp {
+        /// Work in an open rsvsim-vision window whose MCP server runs: this
+        /// one (`rsvsim-vision-<pid>`), else the one started last.
+        #[arg(long, value_name = "SERVER", num_args = 0..=1)]
+        attach: Option<Option<String>>,
     },
     /// Run an ngspice circuit and write its raw file.
     Spice {
@@ -246,6 +263,17 @@ pub enum Command {
         /// breakpoints, live waves, source view with values.
         #[arg(long)]
         gui: bool,
+        /// Let MCP clients work in the window, on this port of 127.0.0.1
+        /// (without one: the system chooses). See `rsvsim help mcp`.
+        #[arg(
+            long,
+            value_name = "PORT",
+            num_args = 0..=1,
+            require_equals = true,
+            default_missing_value = "0",
+            requires = "gui"
+        )]
+        mcp_serve: Option<u16>,
         /// JSON events on stdout instead of text (used by `--gui`).
         #[arg(long, hide = true, conflicts_with = "gui")]
         machine: bool,

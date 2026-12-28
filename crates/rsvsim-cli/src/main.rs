@@ -11,6 +11,7 @@ mod example;
 mod help;
 mod init;
 mod install;
+mod mcp;
 mod output;
 mod ports;
 mod render;
@@ -169,9 +170,17 @@ fn main() -> ExitCode {
             build,
             commands,
             gui,
+            mcp_serve,
             machine,
             args,
-        } => debug::run(g, build, commands.as_deref(), args, *machine, *gui),
+        } => {
+            if *gui {
+                debug::gui(g, build, *mcp_serve)
+            } else {
+                debug::run(g, build, commands.as_deref(), args, *machine)
+            }
+        }
+        Command::Mcp { attach } => mcp::run(attach.as_ref()),
         Command::Test { args } => rusttest::run(g, args),
         Command::Spice {
             circuit,
@@ -204,6 +213,7 @@ fn main() -> ExitCode {
             compare,
             log,
             analysis,
+            mcp_serve,
         } => wave::vision(
             g,
             wave::VisionOpts {
@@ -217,6 +227,7 @@ fn main() -> ExitCode {
                 compare: compare.as_deref(),
                 log: log.as_deref(),
                 analysis: analysis.as_deref(),
+                mcp_serve: *mcp_serve,
             },
         ),
         Command::Calc {

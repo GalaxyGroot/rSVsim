@@ -596,18 +596,31 @@ pub struct VisionOpts<'a> {
     pub compare: Option<&'a Path>,
     pub log: Option<&'a Path>,
     pub analysis: Option<&'a str>,
+    /// The port of the window's MCP server, 0: any.
+    pub mcp_serve: Option<u16>,
+}
+
+/// rsvsim-vision's option for its MCP server.
+pub fn serve_arg(port: u16) -> String {
+    format!("--mcp-serve={port}")
 }
 
 /// `rsvsim vision`: run the rsvsim-vision window and wait for it.
 pub fn vision(g: Global, o: VisionOpts) -> CmdResult {
     let cwd = std::env::current_dir()
         .map_err(|e| format!("can't read the current folder: {e}"))?;
-    let file = trace_path(&cwd, o.file)?;
+    let file = match trace_path(&cwd, o.file) {
+        Ok(f) => Some(f),
+        // the client can open files later
+        Err(_) if o.mcp_serve.is_some() && o.file.is_none() => None,
+        Err(e) => return Err(e),
+    };
     let config = load_config()?;
     let dirs = os::search_dirs(&toolchain::extra_dirs(&config));
     let program = find_vision(&dirs).ok_or(VISION_MISSING)?;
     let mut cmd = Command::new(&program);
-    cmd.arg(&file).arg("--time-unit").arg(o.time_unit);
+    cmd.args(&file).arg("--time-unit").arg(o.time_unit);
+    cmd.args(o.mcp_serve.map(serve_arg));
     for a in o.add {
         cmd.arg("--add").arg(a);
     }
@@ -636,7 +649,10 @@ pub fn vision(g: Global, o: VisionOpts) -> CmdResult {
     if !g.json {
         eprintln!(
             "opening {} in rsvsim-vision",
-            crate::render::display_path(&file, &cwd)
+            file.as_ref().map_or_else(
+                || "a window".into(),
+                |f| crate::render::display_path(f, &cwd)
+            )
         );
     }
     let status = cmd

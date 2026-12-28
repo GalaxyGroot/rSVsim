@@ -13,7 +13,7 @@ use rsvsim_wave::{Source, Zs};
 
 use crate::app::{App, Shot, Start};
 use crate::model::{Model, Session, session_path};
-use crate::native_menu::Native;
+use crate::native_menu::{Cmd, Native};
 use crate::settings::Settings;
 use crate::theme::p;
 use crate::xyview::{Layout, XyApp};
@@ -26,6 +26,8 @@ pub enum Ask {
     /// Files in the list only.
     AddFiles,
     CloseTab,
+    /// File ▸ MCP Server…
+    Mcp,
 }
 
 /// What belongs to the window, not to a tab: it moves to the tab in front.
@@ -46,6 +48,10 @@ pub trait Page {
     fn asks(&mut self) -> Vec<Ask>;
     /// Show a message in the status bar.
     fn say(&mut self, text: String);
+    /// Choose an entry of the menus, for an MCP client.
+    fn menu(&mut self, c: Cmd, ctx: &egui::Context);
+    /// Whether an entry can be chosen now, and whether it is on.
+    fn menu_state(&self, c: Cmd) -> (bool, bool);
     /// The search text of the signal list.
     fn filter(&mut self) -> &mut String;
     fn hint(&self) -> &'static str;
@@ -59,7 +65,7 @@ pub enum View {
 }
 
 impl View {
-    fn page(&mut self) -> &mut dyn Page {
+    pub fn page(&mut self) -> &mut dyn Page {
         match self {
             View::Time(a) => a.as_mut(),
             View::Sweep(a) => a.as_mut(),
@@ -100,8 +106,8 @@ struct Analysis {
 }
 
 /// A file of the list.
-struct Entry {
-    file: PathBuf,
+pub struct Entry {
+    pub file: PathBuf,
     /// Of a raw file.
     analyses: Vec<Analysis>,
     /// The analysis shown when the file is chosen.
@@ -133,10 +139,10 @@ enum Req {
 /// The tabs and the list of files, drawn inside the view in front.
 #[derive(Default)]
 pub struct Nav {
-    files: Vec<Entry>,
+    pub files: Vec<Entry>,
     /// The data and title of each tab.
-    tabs: Vec<(Data, String)>,
-    active: usize,
+    pub tabs: Vec<(Data, String)>,
+    pub active: usize,
     reqs: Vec<Req>,
 }
 
@@ -524,16 +530,18 @@ pub fn side(ui: &mut egui::Ui, mut nav: Option<&mut Nav>, page: &mut dyn Page) {
 /// The window: its tabs, of which the one in front draws.
 pub struct Shell {
     /// One for each of `nav.tabs`; without tabs, an empty time view.
-    views: Vec<View>,
-    nav: Nav,
+    pub views: Vec<View>,
+    pub nav: Nav,
     /// Debugging: one view, no tabs.
-    live: bool,
+    pub live: bool,
     /// Of CSV files without a unit.
-    csv_unit: Zs,
+    pub csv_unit: Zs,
     /// How closed tabs looked, for when they are opened again.
     closed: HashMap<Data, State>,
     /// Session files written for separate windows.
     temp: Vec<PathBuf>,
+    /// MCP clients in this window.
+    pub mcp: crate::mcp::Panel,
 }
 
 impl Shell {
@@ -546,6 +554,7 @@ impl Shell {
             csv_unit,
             closed: HashMap::new(),
             temp: Vec::new(),
+            mcp: Default::default(),
         };
         if let Some(d) = data {
             if let Err(e) = s.nav.add(&d.file) {
@@ -571,11 +580,11 @@ impl Shell {
         self.front().chrome()
     }
 
-    fn front(&mut self) -> &mut dyn Page {
+    pub fn front(&mut self) -> &mut dyn Page {
         self.views[self.nav.active].page()
     }
 
-    fn say(&mut self, text: String) {
+    pub fn say(&mut self, text: String) {
         self.front().say(text);
     }
 
@@ -589,17 +598,28 @@ impl Shell {
 
     /// One frame of the window.
     pub fn frame(&mut self, ctx: &egui::Context) {
+        crate::mcp::step(self, ctx);
         if self.live {
-            return self.front().frame(ctx, None);
+            self.front().frame(ctx, None);
+            if self.front().asks().contains(&Ask::Mcp) {
+                self.mcp.open = true;
+            }
+            self.mcp.window(ctx);
+            return;
         }
         self.keys(ctx);
         let i = self.nav.active;
         self.views[i].page().frame(ctx, Some(&mut self.nav));
+        self.mcp.window(ctx);
         for a in self.front().asks() {
             self.nav.reqs.push(match a {
                 Ask::Open => Req::OpenDialog,
                 Ask::AddFiles => Req::AddDialog,
                 Ask::CloseTab => Req::Close(i),
+                Ask::Mcp => {
+                    self.mcp.open = true;
+                    continue;
+                }
             });
         }
         let dropped: Vec<PathBuf> = ctx.input(|i| {
@@ -747,21 +767,36 @@ impl Shell {
 
     /// File ▸ Open…: a file in a tab; one that is open is read again.
     fn open_file(&mut self, file: &Path) {
+        if let Err(e) = self.open_analysis(file, None) {
+            self.say(e);
+        }
+    }
+
+    /// [`Shell::open_file`]; `want` is an analysis of a raw file.
+    pub fn open_analysis(
+        &mut self,
+        file: &Path,
+        want: Option<&str>,
+    ) -> Result<(), String> {
         let r = self.nav.add(file).and_then(|f| {
-            let plot = self.nav.entry(&f).and_then(|e| e.first);
+            // before the analysis is looked for: the file may be new
             let again = self.nav.tabs.iter().any(|t| t.0.file == f);
-            let data = Data { file: f, plot };
-            self.open(data.clone())?;
-            if again {
-                let t = self.reload(&data.file)?;
+            let note = if again { Some(self.reload(&f)?) } else { None };
+            let plot = match want {
+                Some(_) if !is_raw(&f) => {
+                    return Err("an analysis is for ngspice .raw files".into());
+                }
+                Some(w) => Some(choose(&read_raw(&f)?, Some(w))?),
+                None => self.nav.entry(&f).and_then(|e| e.first),
+            };
+            self.open(Data { file: f, plot })?;
+            if let Some(t) = note {
                 self.say(t);
             }
             Ok(())
         });
         self.titles();
-        if let Err(e) = r {
-            self.say(e);
-        }
+        r
     }
 
     /// Go to the tab of `data`, or open one.
@@ -836,7 +871,7 @@ impl Shell {
     }
 
     /// Bring tab `i` to the front.
-    fn show(&mut self, i: usize) {
+    pub fn show(&mut self, i: usize) {
         let old = self.nav.active;
         if i >= self.views.len() || i == old {
             return;
@@ -861,7 +896,7 @@ impl Shell {
         std::mem::swap(a.about, b.about);
     }
 
-    fn close(&mut self, i: usize) {
+    pub fn close(&mut self, i: usize) {
         if i >= self.nav.tabs.len() {
             return;
         }

@@ -26,7 +26,7 @@ const GROUPS: &[(&str, &[&str])] = &[
     ("Simulate", &["lint", "build", "run", "debug", "clean"]),
     ("Test", &["test-sv", "cov", "test"]),
     ("Waveforms", &["wave", "plot", "calc", "vision"]),
-    ("Other", &["spice", "ports"]),
+    ("Other", &["spice", "ports", "mcp"]),
 ];
 
 const PAGES: &[Page] = &[
@@ -215,7 +215,28 @@ zoom, two cursors, hex/dec/bin/analog lanes, comparison and saved sessions.",
             "rsvsim vision",
             "rsvsim vision counter.vcd --add q --cursors 25ns,65ns",
             "rsvsim vision after.fst --compare before.vcd",
+            "rsvsim vision counter.vcd --mcp-serve",
         ],
+    },
+    Page {
+        path: "mcp",
+        details: "\
+An MCP server on standard input and output, which an MCP client starts. Its
+tool runs any rsvsim command (except those that wait for you) in a folder and
+returns the output.
+
+With --attach the client works in a window you have open: it opens files, adds
+signals, zooms, sets cursors, measures, drives the debugger and takes
+pictures. Start the server in that window first with File > MCP Server > Start,
+or open the window with `rsvsim vision --mcp-serve` or
+`rsvsim debug --gui --mcp-serve` (`--mcp-serve=8123` for a fixed port). It
+listens on this computer only, and a client needs the token that rsvsim keeps
+in ~/.rsvsim/mcp.
+
+To add them to Claude Code, use the lines in that window, or:
+  claude mcp add rsvsim -- rsvsim mcp
+  claude mcp add rsvsim-window -- rsvsim mcp --attach",
+        examples: &["rsvsim mcp", "rsvsim mcp --attach"],
     },
     Page {
         path: "spice",

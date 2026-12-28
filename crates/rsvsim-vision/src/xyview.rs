@@ -30,11 +30,11 @@ pub struct Panel {
     pub spec: String,
     pub series: Series,
     /// The merged signals (one for a plain panel).
-    parts: Vec<(String, Series)>,
+    pub parts: Vec<(String, Series)>,
     /// The unit of each curve.
     units: Vec<String>,
     /// The window it is in, from 0.
-    window: usize,
+    pub window: usize,
     /// Its height relative to the others.
     size: f32,
 }
@@ -359,17 +359,17 @@ const TIME_ONLY: &[crate::native_menu::Cmd] = {
 };
 
 pub struct XyApp {
-    plot: XyPlot,
-    panels: Vec<Panel>,
+    pub plot: XyPlot,
+    pub panels: Vec<Panel>,
     file: PathBuf,
     /// Visible x range in axis units (log10(x) on a log axis).
     u_lo: f64,
     u_hi: f64,
-    log: bool,
+    pub log: bool,
     // the range, `log`, the cursors and `history` are those of the framed
     // window (while drawing: of that window); `looks` has the others'
-    cursor_a: Option<f64>,
-    cursor_b: Option<f64>,
+    pub cursor_a: Option<f64>,
+    pub cursor_b: Option<f64>,
     looks: PerWindow<Look>,
     filter: String,
     status: String,
@@ -391,9 +391,9 @@ pub struct XyApp {
     /// Where the plot was right-clicked (x).
     menu_at: Option<f64>,
     /// How many windows there are.
-    windows: usize,
+    pub windows: usize,
     /// The window new panels go to.
-    active: usize,
+    pub active: usize,
     /// The spec being dragged, and its panel (none: from the list).
     drag: Option<(String, Option<usize>)>,
     /// The whole sweep in the toolbar.
@@ -524,7 +524,7 @@ impl XyApp {
     fn x(&self, u: f64) -> f64 {
         if self.log { 10f64.powf(u) } else { u }
     }
-    fn fit(&mut self) {
+    pub fn fit(&mut self) {
         (self.u_lo, self.u_hi) = self.whole(self.log);
     }
     /// The whole sweep in axis units.
@@ -671,7 +671,29 @@ impl XyApp {
                 * (self.u_hi - self.u_lo))
     }
 
-    fn add(&mut self, spec: String) {
+    /// Take signals of the framed window away; returns how many.
+    pub fn remove(&mut self, gone: &dyn Fn(&str) -> bool) -> usize {
+        let mut n = 0;
+        for p in std::mem::take(&mut self.panels) {
+            let (window, size, before) = (p.window, p.size, p.parts.len());
+            if window != self.active || !p.parts.iter().any(|s| gone(&s.0)) {
+                self.panels.push(p);
+                continue;
+            }
+            let parts: Vec<_> =
+                p.parts.into_iter().filter(|s| !gone(&s.0)).collect();
+            n += before - parts.len();
+            if !parts.is_empty() {
+                let mut p = Panel::merged(parts, window);
+                p.size = size;
+                self.panels.push(p);
+            }
+        }
+        self.drag = None;
+        n
+    }
+
+    pub fn add(&mut self, spec: String) {
         match self.plot.series(&spec) {
             Ok(series) => {
                 self.status = format!("added {}", series.name);
@@ -789,7 +811,7 @@ impl XyApp {
 
     /// Bring what window `w` has of its own to hand: the range, `log`, the
     /// cursors and `history`.
-    fn use_window(&mut self, w: usize) {
+    pub fn use_window(&mut self, w: usize) {
         if !self.looks.at_hand(w) {
             let now = self.look();
             let look = self.looks.go(w, now);
@@ -1753,6 +1775,47 @@ impl XyApp {
     }
 }
 
+/// `series` as an SVG plot; `look`: the visible range, log x, cursors.
+fn export_svg(
+    plot: &XyPlot,
+    series: &[Series],
+    look: ((f64, f64), bool, Option<f64>, Option<f64>),
+    o: &crate::export::Opts,
+) -> Result<String, String> {
+    use crate::export::Range;
+    let (view, log, ca, cb) = look;
+    let x_range = match o.range {
+        Range::View => Some(view),
+        Range::All => None,
+        Range::Cursors => match (ca, cb) {
+            (Some(a), Some(b)) => Some((a.min(b), a.max(b))),
+            _ => Some(view),
+        },
+    };
+    if series.is_empty() {
+        return Err("nothing to export: add signals first".into());
+    }
+    let title = o.title.trim();
+    Ok(xy::svg(
+        plot,
+        series,
+        &xy::XyOptions {
+            width: o.width,
+            title: (!title.is_empty()).then(|| title.to_string()),
+            x_range,
+            log_x: Some(log),
+            cursors: if o.cursors {
+                [(ca, "A"), (cb, "B")]
+                    .into_iter()
+                    .filter_map(|(x, l)| Some((x?, l.to_string())))
+                    .collect()
+            } else {
+                Vec::new()
+            },
+        },
+    ))
+}
+
 /// The curve at `x`; an x a rounding error past either end reads the end
 /// point (sweeps stop at 3.4999999 when asked for 3.5).
 pub fn value_at(c: &xy::Curve, x: f64, log: bool) -> Option<f64> {
@@ -1777,7 +1840,7 @@ fn ratio_text(r: f64) -> String {
 }
 
 /// `-17.125 dB`, `-56.15 deg`, `3.703 mA`.
-fn value_text(v: f64, unit: &str) -> String {
+pub fn value_text(v: f64, unit: &str) -> String {
     match unit {
         "dB" | "deg" => format!("{v:.3} {unit}"),
         u => si(v, u),
@@ -1824,6 +1887,7 @@ impl XyApp {
                 }
             }
             Cmd::Export => self.export.open = true,
+            Cmd::Mcp => self.asks.push(Ask::Mcp),
             Cmd::Help => self.help_open = true,
             Cmd::About => self.about_open = true,
             Cmd::Settings => self.settings.open = true,
@@ -1832,17 +1896,49 @@ impl XyApp {
         ctx.request_repaint();
     }
 
-    /// The Export window (File ▸ Export plot…): format, range, width,
-    /// title and a preview.
-    fn export_window(&mut self, ctx: &egui::Context) {
-        use crate::export::Range;
-        use std::hash::{Hash, Hasher};
-        let series: Vec<Series> = self
-            .panels
+    /// The panels of the framed window, a series for each unit.
+    fn shown_series(&self) -> Vec<Series> {
+        self.panels
             .iter()
             .filter(|p| p.window == self.active)
             .flat_map(Panel::by_unit)
-            .collect();
+            .collect()
+    }
+
+    /// The framed window's panels as an SVG plot.
+    pub fn export(&self, o: &crate::export::Opts) -> Result<String, String> {
+        let look = (self.range(), self.log, self.cursor_a, self.cursor_b);
+        export_svg(&self.plot, &self.shown_series(), look, o)
+    }
+
+    /// The visible x range.
+    pub fn range(&self) -> (f64, f64) {
+        (self.x(self.u_lo), self.x(self.u_hi))
+    }
+
+    /// Show `lo` to `hi`.
+    pub fn show(&mut self, lo: f64, hi: f64) {
+        (self.u_lo, self.u_hi) = (self.u(lo), self.u(hi));
+        self.clamp();
+    }
+
+    /// Whether a menu entry can be chosen now, and whether it is on.
+    fn can(&self, c: crate::native_menu::Cmd) -> bool {
+        use crate::native_menu::Cmd;
+        match c {
+            Cmd::LogX => self.plot.x_range().0 > 0.0,
+            Cmd::ZoomBack => self.history.can_go_back(),
+            Cmd::NewWindow => self.windows < MAX_WINDOWS,
+            Cmd::CloseWindow => self.windows > 1,
+            c => !TIME_ONLY.contains(&c),
+        }
+    }
+
+    /// The Export window (File ▸ Export plot…): format, range, width,
+    /// title and a preview.
+    fn export_window(&mut self, ctx: &egui::Context) {
+        use std::hash::{Hash, Hasher};
+        let series = self.shown_series();
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (
             self.active,
@@ -1860,38 +1956,8 @@ impl XyApp {
         let view = (self.x(self.u_lo), self.x(self.u_hi));
         let (plot, log, ca, cb) =
             (&self.plot, self.log, self.cursor_a, self.cursor_b);
-        let svg = |o: &crate::export::Opts| {
-            let x_range = match o.range {
-                Range::View => Some(view),
-                Range::All => None,
-                Range::Cursors => match (ca, cb) {
-                    (Some(a), Some(b)) => Some((a.min(b), a.max(b))),
-                    _ => Some(view),
-                },
-            };
-            if series.is_empty() {
-                return Err("nothing to export: add signals first".into());
-            }
-            let title = o.title.trim();
-            Ok(xy::svg(
-                plot,
-                &series,
-                &xy::XyOptions {
-                    width: o.width,
-                    title: (!title.is_empty()).then(|| title.to_string()),
-                    x_range,
-                    log_x: Some(log),
-                    cursors: if o.cursors {
-                        [(ca, "A"), (cb, "B")]
-                            .into_iter()
-                            .filter_map(|(x, l)| Some((x?, l.to_string())))
-                            .collect()
-                    } else {
-                        Vec::new()
-                    },
-                },
-            ))
-        };
+        let look = (view, log, ca, cb);
+        let svg = |o: &crate::export::Opts| export_svg(plot, &series, look, o);
         let subject = crate::export::Subject {
             kind: "plot",
             data: h.finish(),
@@ -1943,6 +2009,17 @@ impl XyApp {
                 self.export.open = true;
             }
             ui.separator();
+            if ui
+                .button("MCP Server…")
+                .on_hover_text(
+                    "Let Claude Code and other MCP clients work in this \
+                     window",
+                )
+                .clicked()
+            {
+                ui.close();
+                self.asks.push(Ask::Mcp);
+            }
             if ui
                 .add(
                     egui::Button::new("Preferences…")
@@ -2180,6 +2257,15 @@ impl Page for XyApp {
         self.status = text;
     }
 
+    fn menu(&mut self, c: crate::native_menu::Cmd, ctx: &egui::Context) {
+        self.run_cmd(c, ctx);
+    }
+
+    fn menu_state(&self, c: crate::native_menu::Cmd) -> (bool, bool) {
+        let on = c == crate::native_menu::Cmd::LogX && self.log;
+        (self.can(c), on)
+    }
+
     fn filter(&mut self) -> &mut String {
         &mut self.filter
     }
@@ -2228,23 +2314,13 @@ impl Page for XyApp {
             for c in self.native.activated() {
                 self.run_cmd(c, ctx);
             }
-            let log_ok = self.plot.x_range().0 > 0.0;
-            let (log, windows) = (self.log, self.windows);
-            let back = self.history.can_go_back();
-            self.native.sync(
-                &|c| match c {
-                    crate::native_menu::Cmd::LogX => log,
-                    _ => false,
-                },
-                &|c| match c {
-                    crate::native_menu::Cmd::LogX => log_ok,
-                    crate::native_menu::Cmd::ZoomBack => back,
-                    crate::native_menu::Cmd::NewWindow => windows < MAX_WINDOWS,
-                    crate::native_menu::Cmd::CloseWindow => windows > 1,
-                    c => !TIME_ONLY.contains(&c),
-                },
+            let mut native = std::mem::take(&mut self.native);
+            native.sync(
+                &|c| c == crate::native_menu::Cmd::LogX && self.log,
+                &|c| self.can(c),
                 crate::native_menu::typing(ctx),
             );
+            self.native = native;
         } else {
             egui::TopBottomPanel::top("menubar").show(ctx, |ui| {
                 egui::MenuBar::new().ui(ui, |ui| self.menus(ui));

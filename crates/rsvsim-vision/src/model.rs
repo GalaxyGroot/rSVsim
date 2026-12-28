@@ -518,7 +518,7 @@ impl Model {
     }
 
     /// Trace names plus derived lane names (what expressions may use).
-    fn expr_names(&self) -> Vec<String> {
+    pub fn expr_names(&self) -> Vec<String> {
         let mut v = self.names.clone();
         for l in &self.lanes {
             if l.expr.is_some() && !v.contains(&l.name) {
@@ -528,7 +528,7 @@ impl Model {
         v
     }
 
-    fn load_missing(&mut self, names: &[String]) {
+    pub fn load_missing(&mut self, names: &[String]) {
         let missing: Vec<String> = names
             .iter()
             .filter(|n| !self.sigs.contains_key(*n))

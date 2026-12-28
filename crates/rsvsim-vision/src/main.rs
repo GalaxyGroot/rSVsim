@@ -14,6 +14,7 @@ mod icon;
 mod icon_files;
 mod live;
 mod liveview;
+mod mcp;
 mod model;
 mod native_menu;
 mod overview;
@@ -124,6 +125,16 @@ struct Args {
     /// calculator.
     #[arg(long, hide = true, value_delimiter = ',')]
     pop: Vec<String>,
+    /// Start the MCP server (File ▸ MCP Server) on this port of 127.0.0.1;
+    /// without a number the system chooses one.
+    #[arg(
+        long,
+        value_name = "PORT",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "0"
+    )]
+    mcp_serve: Option<u16>,
     /// The debugger command line (after `--`).
     #[arg(last = true)]
     command: Vec<String>,
@@ -485,12 +496,16 @@ fn open_window(a: &Args, mut shell: tabs::Shell) -> Result<(), String> {
     let result = std::sync::Arc::new(std::sync::Mutex::new(None));
     let r2 = result.clone();
     native_menu::no_window_tabs();
+    let serve = a.mcp_serve;
     eframe::run_native(
         title,
         options,
         Box::new(move |cc| {
             theme::fonts(&cc.egui_ctx);
             shell.chrome().settings.frame(&cc.egui_ctx);
+            if let Some(port) = serve {
+                mcp::serve(&mut shell, &cc.egui_ctx, port);
+            }
             Ok(Box::new(Wrapper { shell, result: r2 }))
         }),
     )

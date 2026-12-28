@@ -587,3 +587,60 @@ fn calc_numbers_signals_and_prompt() {
     let o = run(&["calc", "--functions"], "");
     assert!(stdout(&o).contains("overshoot(x)"));
 }
+
+/// An MCP client on stdio: command lines run in their folder, and their
+/// failures are tool errors.
+#[test]
+fn mcp_runs_command_lines() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let dir = tempfile::tempdir().unwrap();
+    fs::copy(data("fifo.sv"), dir.path().join("fifo.sv")).unwrap();
+    let mut c = Command::new(env!("CARGO_BIN_EXE_rsvsim"))
+        .arg("mcp")
+        .env("RSVSIM_RC", dir.path().join("rc"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let calls = [
+        serde_json::json!({
+            "args": ["--json", "ports", "fifo.sv", "--top", "fifo"],
+            "dir": dir.path(),
+        }),
+        serde_json::json!({ "args": ["calc"], "input": "2+3\nans*2" }),
+        serde_json::json!({ "args": ["ports", "none.sv"], "dir": dir.path() }),
+        serde_json::json!({ "args": ["run", "--watch"] }),
+        serde_json::json!({ "args": ["help"], "dir": "no/such/folder" }),
+    ];
+    let mut to = c.stdin.take().unwrap();
+    for (i, a) in calls.iter().enumerate() {
+        let m = serde_json::json!({
+            "jsonrpc": "2.0", "id": i, "method": "tools/call",
+            "params": { "name": "run_command", "arguments": a },
+        });
+        writeln!(to, "{m}").unwrap();
+    }
+    drop(to);
+    let o = c.wait_with_output().unwrap();
+    let replies: Vec<(bool, String)> = stdout(&o)
+        .lines()
+        .map(|l| {
+            let v: serde_json::Value = serde_json::from_str(l).unwrap();
+            let r = &v["result"];
+            let text = r["content"][0]["text"].as_str().unwrap().to_string();
+            (r["isError"] == false, text)
+        })
+        .collect();
+    assert_eq!(replies.len(), calls.len());
+    for (r, (ok, says)) in replies.iter().zip([
+        (true, "\"module\""),
+        (true, "10"),
+        (false, "none.sv"),
+        (false, "never ends"),
+        (false, "no such folder"),
+    ]) {
+        assert_eq!(r.0, ok, "{r:?}");
+        assert!(r.1.contains(says), "{r:?}");
+    }
+}
