@@ -123,7 +123,7 @@ enum Drop {
     Place(Option<(usize, bool)>, usize),
 }
 
-/// Sensible first panels: AC → the "output" voltage as dB and phase; DC →
+/// The panels of a picture made without --add: AC → the "output" voltage as dB and phase; DC →
 /// up to four vectors that change along the sweep.
 pub fn default_specs(p: &XyPlot) -> Vec<String> {
     let names = p.names();
@@ -208,7 +208,8 @@ pub struct Opts<'a> {
 /// The view of a DC/AC plot as the command line asks; none when `--check` or
 /// `--export` did all there is to do.
 pub fn start(plot: XyPlot, o: Opts) -> Result<Option<XyApp>, String> {
-    let specs: Vec<String> = if o.add.is_empty() {
+    // the window opens empty: the user picks the signals
+    let specs: Vec<String> = if o.add.is_empty() && o.export.is_some() {
         default_specs(&plot)
     } else {
         o.add.to_vec()
@@ -444,16 +445,9 @@ impl XyApp {
         a
     }
 
-    /// A plot with its default panels.
+    /// A plot without panels: the user picks the signals.
     pub fn open(plot: XyPlot, file: PathBuf) -> Self {
-        let panels = default_specs(&plot)
-            .into_iter()
-            .filter_map(|s| {
-                let series = plot.series(&s).ok()?;
-                Some(Panel::new(s, series))
-            })
-            .collect();
-        XyApp::new(plot, panels, file)
+        XyApp::new(plot, Vec::new(), file)
     }
 
     /// What it shows, to put back later.

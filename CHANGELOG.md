@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.12
+
+- `rsvsim-vision`: a file opens with empty plots, whatever its type and size: pick the signals in the list, or name
+  them with `--add`. Before, small files were plotted whole, which could make a big raw file slow to open. A saved
+  session still opens with its signals, and `--export` without `--add` still picks some.
+- `rsvsim-vision`: a click on a file in the left panel only lists its signals. The plots in front stay, and other
+  files stay unfolded. Picking a signal goes to the tab of its file.
+
 ## 0.1.11
 
 - `rsvsim mcp`: an MCP server for Claude Code and other clients. Its tool runs any rsvsim command (run, lint, spice,

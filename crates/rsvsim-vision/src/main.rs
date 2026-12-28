@@ -230,8 +230,12 @@ fn run() -> Result<(), String> {
         m.cursor_a = it.next().transpose()?;
         m.cursor_b = it.next().transpose()?;
     }
-    if m.lanes.iter().all(|l| l.expr.is_some()) && m.names.len() <= 12 {
-        // small files: show everything (derived lanes from --expr go last)
+    // the window opens empty: the user picks the signals. A picture without
+    // --add shows all of a small file (derived lanes from --expr go last)
+    if a.export.is_some()
+        && m.lanes.iter().all(|l| l.expr.is_some())
+        && m.names.len() <= 12
+    {
         let names = m.names.clone();
         m.add(&names, None);
         m.lanes.sort_by_key(|l| l.expr.is_some());

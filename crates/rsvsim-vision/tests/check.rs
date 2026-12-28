@@ -40,13 +40,13 @@ fn check_loads_specs_sessions_and_csv() {
     let d = tempfile::tempdir().unwrap();
     fs::write(d.path().join("t.vcd"), VCD).unwrap();
 
-    // small files show every signal
+    // nothing is plotted until the user picks signals
     let (ok, out, err) = vision(&["t.vcd", "--check"], d.path());
     assert!(ok, "{err}");
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["signals"], 2);
     assert_eq!(v["end"], "15 ns");
-    assert_eq!(v["lanes"].as_array().unwrap().len(), 2);
+    assert_eq!(v["lanes"].as_array().unwrap().len(), 0);
 
     // the same signal twice in two styles: two lanes
     let (ok, out, err) = vision(
@@ -87,7 +87,7 @@ fn check_loads_specs_sessions_and_csv() {
 
     // CSV with a unit in the time header
     fs::write(d.path().join("s.csv"), "time_us,v\n0,0\n1,0.5\n2,1\n").unwrap();
-    let (ok, out, err) = vision(&["s.csv", "--check"], d.path());
+    let (ok, out, err) = vision(&["s.csv", "--add", "v", "--check"], d.path());
     assert!(ok, "{err}");
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["end"], "2 us");

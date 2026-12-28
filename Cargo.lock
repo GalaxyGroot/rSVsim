@@ -3179,7 +3179,7 @@ dependencies = [
 
 [[package]]
 name = "rsvsim"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "rsvsim-debug",
  "rsvsim-random",
@@ -3189,7 +3189,7 @@ dependencies = [
 
 [[package]]
 name = "rsvsim-cli"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "clap",
  "rsvsim-cond",
@@ -3206,11 +3206,11 @@ dependencies = [
 
 [[package]]
 name = "rsvsim-cond"
-version = "0.1.11"
+version = "0.1.12"
 
 [[package]]
 name = "rsvsim-debug"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "rsvsim-cond",
  "rsvsim-verilator",
@@ -3219,7 +3219,7 @@ dependencies = [
 
 [[package]]
 name = "rsvsim-hdl"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "serde",
  "sv-parser",
@@ -3227,7 +3227,7 @@ dependencies = [
 
 [[package]]
 name = "rsvsim-mcp"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "rsvsim-toolchain",
  "serde_json",
@@ -3236,7 +3236,7 @@ dependencies = [
 
 [[package]]
 name = "rsvsim-project"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "serde",
  "tempfile",
@@ -3245,7 +3245,7 @@ dependencies = [
 
 [[package]]
 name = "rsvsim-random"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "proptest",
  "rsvsim-verilator",
@@ -3256,7 +3256,7 @@ dependencies = [
 
 [[package]]
 name = "rsvsim-toolchain"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "serde",
  "serde_json",
@@ -3266,7 +3266,7 @@ dependencies = [
 
 [[package]]
 name = "rsvsim-verilator"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "boxcar",
  "camino",
@@ -3282,7 +3282,7 @@ dependencies = [
 
 [[package]]
 name = "rsvsim-verilator-stable"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "libloading",
  "snafu",
@@ -3290,7 +3290,7 @@ dependencies = [
 
 [[package]]
 name = "rsvsim-verilog"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "libloading",
  "rsvsim-verilator",
@@ -3299,7 +3299,7 @@ dependencies = [
 
 [[package]]
 name = "rsvsim-verilog-macro"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "quote",
  "rsvsim-verilator",
@@ -3309,7 +3309,7 @@ dependencies = [
 
 [[package]]
 name = "rsvsim-verilog-macro-builder"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3320,7 +3320,7 @@ dependencies = [
 
 [[package]]
 name = "rsvsim-vision"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "clap",
  "eframe",
@@ -3342,7 +3342,7 @@ dependencies = [
 
 [[package]]
 name = "rsvsim-wave"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "resvg",
  "rsvsim-cond",

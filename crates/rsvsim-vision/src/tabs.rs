@@ -1,9 +1,9 @@
 //! Tabs: one for each file, or for each analysis of an ngspice raw file. A
 //! tab is the time view ([`App`]) or the DC/AC view ([`XyApp`]) with its own
-//! windows, zoom and cursors. The left panel lists the files; the signals of
-//! the tab in front are under its file.
+//! windows, zoom and cursors. The left panel lists the files with their
+//! signals; any number of them can be unfolded.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Key, Modifiers, RichText};
@@ -112,7 +112,7 @@ pub struct Entry {
     analyses: Vec<Analysis>,
     /// The analysis shown when the file is chosen.
     first: Option<usize>,
-    /// Its analyses or signals are unfolded.
+    /// Its analyses are unfolded (for signals see [`Nav::open`]).
     unfolded: bool,
 }
 
@@ -127,7 +127,8 @@ impl Entry {
 enum Req {
     OpenDialog,
     AddDialog,
-    Open(Data),
+    /// Read it for its signals, without changing the plots.
+    List(Data),
     Show(usize),
     Close(usize),
     CloseOthers(usize),
@@ -143,6 +144,10 @@ pub struct Nav {
     /// The data and title of each tab.
     pub tabs: Vec<(Data, String)>,
     pub active: usize,
+    /// The data whose signals are unfolded in the list.
+    open: HashSet<Data>,
+    /// The views behind the one in front, while a frame is drawn.
+    back: Vec<View>,
     reqs: Vec<Req>,
 }
 
@@ -384,7 +389,7 @@ impl Nav {
         });
     }
 
-    /// The files, with the signals of the tab in front under its file.
+    /// The files, each with its signals when it is unfolded.
     fn list(&mut self, ui: &mut egui::Ui, page: &mut dyn Page) {
         let front = self.tabs.get(self.active).map(|t| t.0.clone());
         for k in 0..self.files.len() {
@@ -392,10 +397,18 @@ impl Nav {
             let file = e.file.clone();
             let here = front.as_ref().filter(|d| d.file == file);
             let several = e.several();
+            let first = Data {
+                file: file.clone(),
+                plot: e.first,
+            };
             // without a choice of analysis, the file itself has the signals
             let r = fold_row(
                 ui,
-                e.unfolded && (several || here.is_some()),
+                if several {
+                    e.unfolded
+                } else {
+                    self.open.contains(&first)
+                },
                 here.is_some() && !several,
                 RichText::new(self.name(&file)),
                 "",
@@ -406,17 +419,11 @@ impl Nav {
                 }
                 _ => file.display().to_string(),
             });
-            let first = Data {
-                file: file.clone(),
-                plot: e.first,
-            };
-            if r.clicked() {
-                if here.is_some() {
-                    self.files[k].unfolded ^= true;
-                } else {
-                    self.files[k].unfolded = true;
-                    self.reqs.push(Req::Open(first));
-                }
+            if several {
+                let e = &mut self.files[k];
+                e.unfolded = folding(&r, e.unfolded);
+            } else {
+                self.fold(&r, &first);
             }
             r.context_menu(|ui| {
                 if ui.button("Reload").clicked() {
@@ -428,16 +435,55 @@ impl Nav {
                     ui.close();
                 }
             });
-            if !self.files[k].unfolded || !(several || here.is_some()) {
-                continue;
+            if several && self.files[k].unfolded {
+                ui.indent(("file", k), |ui| self.analyses(ui, k, here, page));
+            } else if !several && self.open.contains(&first) {
+                ui.indent(("file", k), |ui| self.signals(ui, &first, page));
             }
-            ui.indent(("file", k), |ui| {
-                if several {
-                    self.analyses(ui, k, here, page);
-                } else if let Some(d) = here {
-                    ui.push_id(d, |ui| page.signals(ui));
-                }
-            });
+        }
+    }
+
+    /// A click on a row folds or unfolds its signals. The plots stay.
+    fn fold(&mut self, r: &egui::Response, data: &Data) {
+        let was = self.open.contains(data);
+        let now = folding(r, was);
+        if now && !was {
+            self.open.insert(data.clone());
+            if !self.tabs.iter().any(|t| t.0 == *data) {
+                self.reqs.push(Req::List(data.clone()));
+            }
+        } else if was && !now {
+            self.open.remove(data);
+        }
+    }
+
+    /// The signals of `data`; `page` is the view in front.
+    fn signals(&mut self, ui: &mut egui::Ui, data: &Data, page: &mut dyn Page) {
+        let Some(i) = self.tabs.iter().position(|t| t.0 == *data) else {
+            return; // it is read after this frame
+        };
+        if i == self.active {
+            ui.push_id(data, |ui| page.signals(ui));
+            return;
+        }
+        let Some(v) = self.back.get_mut(i - usize::from(i > self.active))
+        else {
+            return;
+        };
+        let behind = v.page();
+        // one search box for the whole list
+        behind.filter().clone_from(page.filter());
+        let area = ui.push_id(data, |ui| behind.signals(ui)).response.rect;
+        // using one of its signals needs its plots: go there first
+        let visible = area.intersect(ui.clip_rect());
+        let pressed = ui.input(|i| {
+            i.pointer.any_pressed()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| visible.contains(p))
+        });
+        if pressed && ui.ui_contains_pointer() {
+            self.reqs.push(Req::Show(i));
         }
     }
 
@@ -448,28 +494,42 @@ impl Nav {
         here: Option<&Data>,
         page: &mut dyn Page,
     ) {
-        for (i, a) in self.files[k].analyses.iter().enumerate() {
+        let file = self.files[k].file.clone();
+        for (i, a) in self.files[k].analyses.clone().iter().enumerate() {
             let on = here.is_some_and(|d| d.plot == Some(i));
+            let data = Data {
+                file: file.clone(),
+                plot: Some(i),
+            };
             let time = a.date.split_once(' ').map_or("", |d| d.1);
             let r = ui
                 .add_enabled_ui(a.drawable, |ui| {
-                    fold_row(ui, on, on, RichText::new(&a.name), time)
+                    fold_row(
+                        ui,
+                        self.open.contains(&data),
+                        on,
+                        RichText::new(&a.name),
+                        time,
+                    )
                 })
                 .inner
                 .on_hover_text(&a.date)
                 .on_disabled_hover_text("One point: nothing to draw");
-            if r.clicked() && !on {
-                self.reqs.push(Req::Open(Data {
-                    file: self.files[k].file.clone(),
-                    plot: Some(i),
-                }));
-            }
-            if on {
-                ui.indent(("analysis", i), |ui| {
-                    ui.push_id(here, |ui| page.signals(ui));
-                });
+            self.fold(&r, &data);
+            if self.open.contains(&data) {
+                ui.indent(("analysis", i), |ui| self.signals(ui, &data, page));
             }
         }
+    }
+}
+
+/// Whether a row is unfolded after this frame: a click changes it; the second
+/// click of a double click does not change it back.
+fn folding(r: &egui::Response, open: bool) -> bool {
+    if r.double_clicked() || r.triple_clicked() {
+        true
+    } else {
+        open ^ r.clicked()
     }
 }
 
@@ -505,7 +565,7 @@ pub fn side(ui: &mut egui::Ui, mut nav: Option<&mut Nav>, page: &mut dyn Page) {
             ui.with_layout(right, |ui| {
                 let add = ui.button("+ Add files").on_hover_text(
                     "List more files (or drop them on the window); click one \
-                     to show it in a tab",
+                     to see its signals",
                 );
                 if add.clicked() {
                     nav.reqs.push(Req::AddDialog);
@@ -564,6 +624,7 @@ impl Shell {
             if let View::Time(a) = &mut s.views[0] {
                 a.session = session_of(&d, first);
             }
+            s.nav.open.insert(d.clone());
             s.nav.tabs.push((d, String::new()));
             s.titles();
         }
@@ -609,7 +670,12 @@ impl Shell {
         }
         self.keys(ctx);
         let i = self.nav.active;
-        self.views[i].page().frame(ctx, Some(&mut self.nav));
+        // the list shows signals of the views behind too
+        let mut front = self.views.remove(i);
+        self.nav.back = std::mem::take(&mut self.views);
+        front.page().frame(ctx, Some(&mut self.nav));
+        self.views = std::mem::take(&mut self.nav.back);
+        self.views.insert(i, front);
         self.mcp.window(ctx);
         for a in self.front().asks() {
             self.nav.reqs.push(match a {
@@ -689,8 +755,9 @@ impl Shell {
                 let picked = crate::help::pick_waveforms(self.folder());
                 self.add_files(&picked);
             }
-            Req::Open(d) => {
-                if let Err(e) = self.open(d) {
+            Req::List(d) => {
+                if let Err(e) = self.place(d.clone()) {
+                    self.nav.open.remove(&d);
                     self.say(e);
                 }
             }
@@ -718,6 +785,7 @@ impl Shell {
                 }
                 self.nav.files.retain(|e| e.file != f);
                 self.closed.retain(|d, _| d.file != f);
+                self.nav.open.retain(|d| d.file != f);
                 self.titles();
             }
         }
@@ -801,9 +869,16 @@ impl Shell {
 
     /// Go to the tab of `data`, or open one.
     fn open(&mut self, data: Data) -> Result<(), String> {
+        let i = self.place(data)?;
+        self.show(i);
+        self.unfold(i);
+        Ok(())
+    }
+
+    /// The tab of `data`; a new one stays behind the one in front.
+    fn place(&mut self, data: Data) -> Result<usize, String> {
         if let Some(i) = self.nav.tabs.iter().position(|t| t.0 == data) {
-            self.show(i);
-            return Ok(());
+            return Ok(i);
         }
         let first = self.nav.entry(&data.file).and_then(|e| e.first);
         let l = match data.plot {
@@ -838,10 +913,6 @@ impl Shell {
                     Some(Err(e)) => msg += &format!("; {e}"),
                     None => {}
                 }
-                if m.lanes.is_empty() && m.names.len() <= 12 {
-                    let names = m.names.clone();
-                    m.add(&names, None);
-                }
                 let mut a = App::new(m, Start::plain(msg));
                 a.session = sp;
                 View::Time(Box::new(a))
@@ -864,10 +935,20 @@ impl Shell {
         } else {
             self.views.push(view);
             self.nav.tabs.push((data, String::new()));
-            self.show(self.views.len() - 1);
         }
         self.titles();
-        Ok(())
+        Ok(self.nav.tabs.len() - 1)
+    }
+
+    /// List the signals of tab `i`.
+    fn unfold(&mut self, i: usize) {
+        let Some((d, _)) = self.nav.tabs.get(i) else {
+            return;
+        };
+        self.nav.open.insert(d.clone());
+        if let Some(e) = self.nav.files.iter_mut().find(|e| e.file == d.file) {
+            e.unfolded = true;
+        }
     }
 
     /// Bring tab `i` to the front.
@@ -878,10 +959,7 @@ impl Shell {
         }
         self.swap_chrome(old, i);
         self.nav.active = i;
-        let file = &self.nav.tabs[i].0.file;
-        if let Some(e) = self.nav.files.iter_mut().find(|e| e.file == *file) {
-            e.unfolded = true;
-        }
+        self.unfold(i);
     }
 
     fn swap_chrome(&mut self, a: usize, b: usize) {
@@ -918,6 +996,7 @@ impl Shell {
         }
         self.views.remove(i);
         let (data, _) = self.nav.tabs.remove(i);
+        self.nav.open.remove(&data);
         self.closed.insert(data, state);
         if self.nav.active > i {
             self.nav.active -= 1;
@@ -941,6 +1020,7 @@ impl Shell {
         let old = std::mem::replace(old, new);
         let new = self.nav.entry(file).map(|e| e.analyses.clone());
         let mut problems = Vec::new();
+        let mut moved = Vec::new();
         for i in 0..self.nav.tabs.len() {
             let data = &mut self.nav.tabs[i].0;
             if data.file != file {
@@ -962,6 +1042,12 @@ impl Shell {
                         ));
                         continue;
                     };
+                    if self.nav.open.remove(data) {
+                        moved.push(Data {
+                            file: file.to_path_buf(),
+                            plot: Some(k),
+                        });
+                    }
                     data.plot = Some(k);
                     loaded(file, &plots[k])
                 }
@@ -976,6 +1062,7 @@ impl Shell {
                 _ => problems.push("the analysis has changed its kind".into()),
             }
         }
+        self.nav.open.extend(moved);
         self.titles();
         problems.insert(0, format!("read {} again", file.display()));
         Ok(problems.join("; "))
@@ -1153,9 +1240,9 @@ mod tests {
         assert_eq!(s.nav.files.len(), 2);
         // the default analysis is the first transient one; then the others
         s.open_file(&b);
-        s.handle(Req::Open(data(&b, 1)));
-        s.handle(Req::Open(data(&b, 2)));
-        s.handle(Req::Open(data(&b, 4)));
+        s.open(data(&b, 1)).unwrap();
+        s.open(data(&b, 2)).unwrap();
+        s.open(data(&b, 4)).unwrap();
         assert_eq!(
             titles(&s),
             [
@@ -1170,7 +1257,7 @@ mod tests {
         let end = time(&mut s, 1).m.end;
         assert_eq!(time(&mut s, 4).m.end, 2 * end);
         // choosing one that is open goes to its tab
-        s.handle(Req::Open(data(&b, 1)));
+        s.open(data(&b, 1)).unwrap();
         assert_eq!((s.nav.active, s.nav.tabs.len()), (2, 5));
         // each tab saves its own session
         let session = time(&mut s, 1).session.clone();
@@ -1185,14 +1272,14 @@ mod tests {
         time(&mut s, 0).m.add_window();
         time(&mut s, 0).m.cursor_a = Some(5);
         s.chrome().settings.prefs.names = Some(123);
-        s.handle(Req::Open(data(&a, 0)));
+        s.open(data(&a, 0)).unwrap();
         s.nav.add(&b).unwrap();
-        s.handle(Req::Open(data(&b, 1)));
+        s.open(data(&b, 1)).unwrap();
         assert_eq!(s.chrome().settings.prefs.names, Some(123));
         // closed and opened again: as it was
         s.handle(Req::Close(0));
         assert_eq!((titles(&s), s.nav.active), (vec!["many.raw: AC"], 0));
-        s.handle(Req::Open(data(&a, 0)));
+        s.open(data(&a, 0)).unwrap();
         assert_eq!(time(&mut s, 1).m.windows, 2);
         assert_eq!(time(&mut s, 1).m.cursor_a, Some(5));
         // the last one: the empty window; the files stay listed
@@ -1204,8 +1291,8 @@ mod tests {
         assert_eq!(s.chrome().settings.prefs.names, Some(123));
         // removing a file closes its tabs
         s.open_file(&b);
-        s.handle(Req::Open(data(&b, 2)));
-        s.handle(Req::Open(data(&a, 0)));
+        s.open(data(&b, 2)).unwrap();
+        s.open(data(&a, 0)).unwrap();
         s.handle(Req::Remove(b));
         assert_eq!((titles(&s), s.nav.active), (vec!["tran.raw"], 0));
         assert_eq!(s.nav.files.len(), 1);
@@ -1216,10 +1303,12 @@ mod tests {
         let (_d, a, b) = files();
         let mut s = shell(&a);
         let old_end = time(&mut s, 0).m.end;
+        let names = time(&mut s, 0).m.names.clone();
+        time(&mut s, 0).m.add(&names, None);
         time(&mut s, 0).m.merge_all(true);
         let lanes = time(&mut s, 0).m.lanes.clone();
         s.nav.add(&b).unwrap();
-        s.handle(Req::Open(data(&b, 2)));
+        s.open(data(&b, 2)).unwrap();
         // another run: longer, and many.raw has its DC first
         std::fs::write(&a, tran(4e-6, "Sat Dec 26 12:00:00  2026")).unwrap();
         let dc = sweep("DC transfer characteristic", "v-sweep", "voltage");
@@ -1244,7 +1333,7 @@ mod tests {
     fn a_sweep_layout_survives_a_file() {
         let (_d, _, b) = files();
         let mut s = shell(&b);
-        s.handle(Req::Open(data(&b, 2)));
+        s.open(data(&b, 2)).unwrap();
         let State::Sweep(l) = s.views[1].state() else {
             panic!("a time view");
         };
@@ -1260,10 +1349,22 @@ mod tests {
         let t = frames(&mut s, vec![vec![], vec![]]);
         let has = |t: &[(String, Pos2)], w: &str| t.iter().any(|t| t.0 == w);
         assert!(has(&t, "〰 v(out)") && has(&t, "+ Add files"), "{t:?}");
-        // an analysis of the other file opens in a tab, with its signals
+        assert!(time(&mut s, 0).m.lanes.is_empty(), "nothing is plotted");
+        // an analysis of the other file: its signals are listed too, and
+        // the plots in front stay
         click(&mut s, "AC analysis", 0, 1);
         assert_eq!(titles(&s), ["tran.raw", "many.raw: AC"]);
-        assert_eq!(s.nav.active, 1);
+        assert_eq!(s.nav.active, 0);
+        let listed = |s: &mut Shell| {
+            let t = frames(s, vec![vec![], vec![]]);
+            t.iter().filter(|t| t.0 == "〰 v(out)").count()
+        };
+        assert_eq!(listed(&mut s), 2);
+        // a click folds one of them, a double click leaves it listed
+        click(&mut s, "AC analysis", 0, 1);
+        assert_eq!(listed(&mut s), 1);
+        click(&mut s, "AC analysis", 0, 2);
+        assert_eq!((listed(&mut s), s.nav.active), (2, 0));
         // an operating point has nothing to draw
         click(&mut s, "Operating Point", 0, 1);
         assert_eq!(s.nav.tabs.len(), 2);
@@ -1272,15 +1373,18 @@ mod tests {
             panic!("a time view");
         };
         let before = toml::to_string(&x.layout()).unwrap();
-        click(&mut s, "〰 v(out)", 0, 2);
+        click(&mut s, "〰 v(out)", 1, 2);
+        assert_eq!(s.nav.active, 1, "its tab comes to the front");
+        assert_eq!(listed(&mut s), 2, "the other file stays unfolded");
+        assert!(time(&mut s, 0).m.lanes.is_empty());
         let View::Sweep(x) = &s.views[1] else {
             panic!("a time view");
         };
         let after = toml::to_string(&x.layout()).unwrap();
         let n = |t: &str| t.matches("[[panels]]").count();
         assert_eq!(n(&after), n(&before) + 1);
-        // back to the first file through the list
-        click(&mut s, "tran.raw", 0, 1);
+        // back to the first file through one of its signals
+        click(&mut s, "〰 v(in)", 0, 1);
         assert_eq!((s.nav.active, s.nav.tabs.len()), (0, 2));
         // the cross of the first tab
         click(&mut s, "×", 0, 1);

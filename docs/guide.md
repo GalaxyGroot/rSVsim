@@ -197,7 +197,8 @@ own windows, zoom and cursors. The left panel lists the files:
 
 - "+ Add files", or dropping files on the window, lists them without changing the plots; `rsvsim-vision a.raw b.raw`
   shows the first and lists the rest;
-- click a file, or one of its analyses, to go to its tab or open one; its signals are below it;
+- click a file, or one of its analyses, to list its signals below it, and again to fold them. Several files can be
+  unfolded; nothing is plotted until you pick a signal, which goes to the tab of its file;
 - right-click a file: Reload (after another simulation; the tabs keep their signals and zoom) or Remove from the list;
 - right-click a tab: Open in a separate window, to see two analyses side by side. Ctrl+Tab goes to the next
   tab, ⌘/Ctrl+W closes one.

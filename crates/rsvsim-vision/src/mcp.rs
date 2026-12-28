@@ -1147,6 +1147,13 @@ mod tests {
                 .map(|v| v["name"].as_str().unwrap().to_string())
                 .collect::<Vec<_>>()
         };
+        assert!(names(&mut s).is_empty(), "a file opens empty");
+        run(
+            &mut s,
+            "add_signals",
+            json!({ "signals": ["v(in)", "v(out)"] }),
+        )
+        .unwrap();
         assert_eq!(names(&mut s), ["v(in)", "v(out)"]);
         run(&mut s, "remove_signals", json!({ "signals": ["v(in)"] })).unwrap();
         assert_eq!(names(&mut s), ["v(out)"]);

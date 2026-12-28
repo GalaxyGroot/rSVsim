@@ -1,5 +1,5 @@
 //! The DC/AC sweep view of `rsvsim-vision` through `--check` (no display):
-//! which analysis opens, default panels, specs, and values at the cursors.
+//! which analysis opens, no panels until signals are picked, specs, and values at the cursors.
 
 use std::{fs, path::Path, process::Command};
 
@@ -51,9 +51,24 @@ fn dc() -> String {
 fn ac_opens_as_a_bode_view() {
     let d = tempfile::tempdir().unwrap();
     fs::write(d.path().join("ac.raw"), AC).unwrap();
-    // default: the output voltage as dB and phase, on a log axis
-    let (ok, v, err) =
-        vision(&["ac.raw", "--cursors", "10k,100k", "--check"], d.path());
+    // nothing is plotted until the user picks signals
+    let (ok, v, err) = vision(&["ac.raw", "--check"], d.path());
+    assert!(ok, "{err}");
+    assert_eq!(v["panels"], serde_json::json!([]));
+    // the output voltage as dB and phase, on a log axis
+    let (ok, v, err) = vision(
+        &[
+            "ac.raw",
+            "--add",
+            "v(out)",
+            "--add",
+            "v(out):phase",
+            "--cursors",
+            "10k,100k",
+            "--check",
+        ],
+        d.path(),
+    );
     assert!(ok, "{err}");
     assert_eq!(v["analysis"], "AC Analysis");
     assert_eq!(v["log_x"], true);
@@ -105,14 +120,15 @@ fn ac_opens_as_a_bode_view() {
 }
 
 #[test]
-fn dc_families_and_defaults() {
+fn dc_families() {
     let d = tempfile::tempdir().unwrap();
     fs::write(d.path().join("dc.raw"), dc()).unwrap();
-    let (ok, v, err) =
-        vision(&["dc.raw", "--cursors", "1,2", "--check"], d.path());
+    let (ok, v, err) = vision(
+        &["dc.raw", "--add", "i(vs)", "--cursors", "1,2", "--check"],
+        d.path(),
+    );
     assert!(ok, "{err}");
     assert_eq!(v["log_x"], false);
-    // i(vs) only: v(a) is the sweep, v(g) is constant per curve, i(vb) is leakage
     let panels = v["panels"].as_array().unwrap();
     assert_eq!(panels.len(), 1, "{v}");
     assert_eq!(panels[0]["spec"], "i(vs)");
