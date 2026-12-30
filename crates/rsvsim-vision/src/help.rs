@@ -243,6 +243,11 @@ pub const CONSOLE: Section = Section {
             "!COMMAND",
             "Run a shell command in the project folder: !ls (Stop or Ctrl+C ends it)",
         ),
+        ("history", "List the commands typed"),
+        (
+            "history save FILE",
+            "Save the whole console (-commands: only the commands; -force: replace the file)",
+        ),
         ("help", "The same list in the console"),
     ],
 };
@@ -444,6 +449,15 @@ pub fn save_png_as(start: Option<&Path>) -> Option<PathBuf> {
         d = d.set_directory(dir);
     }
     d.save_file()
+}
+
+/// Console ▸ Save Output…: where to write the text.
+pub fn save_text_as() -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .set_title("Save console output")
+        .add_filter("Text", &["txt"])
+        .set_file_name("console.txt")
+        .save_file()
 }
 
 /// Open `path` (analysis `plot` of a raw file) in a new rsvsim-vision window

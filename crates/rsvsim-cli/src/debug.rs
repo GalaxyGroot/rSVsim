@@ -25,6 +25,7 @@ use std::{
 };
 
 use rsvsim_project::Project;
+use rsvsim_wave::history;
 
 use crate::{
     cli::{BuildArgs, Purpose},
@@ -198,6 +199,8 @@ struct Session {
     /// `--machine`: JSON events for `rsvsim-vision --live`, and every
     /// signal's changes recorded (probed).
     machine: bool,
+    /// The commands so far, for `history`.
+    typed: Vec<String>,
 }
 
 /// A stop the simulation reported: `stopped TIME SLOT REASON...`.
@@ -234,6 +237,9 @@ commands (time slot = one simulation time step with activity):
   time|t              the current time
   back [N]            step back N time slots (replays from the start)
   wave                open the trace (with --trace) in the waveform viewer
+  history             list the commands typed
+  history save FILE   save them (-commands) or, in rsvsim-vision, the whole
+                      console to FILE; -force replaces a file
   !COMMAND            run a shell command, e.g. !ls (Windows: cmd /C)
   quit|q              end the simulation
 An empty line repeats step/continue. Signal names may be any end of the full
@@ -637,6 +643,30 @@ impl Session {
         }
     }
 
+    /// `history` in a terminal, which has the output itself.
+    fn history(&self, request: history::Request) -> Result<(), String> {
+        let typed = self.typed.iter().map(String::as_str);
+        match request {
+            history::Request::List => {
+                for l in history::list(typed) {
+                    say!(self, "{l}");
+                }
+            }
+            history::Request::Save {
+                path,
+                commands: true,
+                force,
+            } => {
+                let text = history::script(typed);
+                say!(self, "{}", history::save(&path, &text, force)?);
+            }
+            history::Request::Save { .. } => {
+                return Err("the terminal has the output, not rsvsim; save the commands with `history save -commands FILE`".into());
+            }
+        }
+        Ok(())
+    }
+
     /// Run one command line. `Ok(false)` ends the session.
     fn command(&mut self, line: &str) -> Result<bool, String> {
         let line = line.trim();
@@ -645,6 +675,10 @@ impl Session {
         let rest = rest.trim();
         if let Some(text) = line.strip_prefix('!') {
             self.shell(text.trim())?;
+            return Ok(true);
+        }
+        if let Some(request) = history::parse(line) {
+            self.history(request?)?;
             return Ok(true);
         }
         let count = |default: u64| -> Result<u64, String> {
@@ -920,6 +954,7 @@ pub fn run(
         time: 0,
         trace_root,
         machine,
+        typed: Vec::new(),
     };
     let tty = !machine && io::stdin().is_terminal();
     if machine {
@@ -938,6 +973,9 @@ pub fn run(
         }}));
         s.send_changes()?;
     } else {
+        if tty {
+            rsvsim_wave::banner::print();
+        }
         println!(
             "rsvsim debug: {} at {} ({} signals); `help` lists the commands",
             project.name(),
@@ -969,6 +1007,7 @@ pub fn run(
         } else if !tty && !machine {
             println!("(rsvsim) {line}");
         }
+        s.typed.push(line.clone());
         let result = s.command(&line);
         match &result {
             Ok(true) => {}

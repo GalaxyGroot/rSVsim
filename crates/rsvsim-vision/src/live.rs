@@ -13,8 +13,11 @@ use std::{
     thread,
 };
 
-use rsvsim_wave::{Sig, Val, Zs};
+use rsvsim_wave::{Sig, Val, Zs, history};
 use serde_json::Value;
+
+/// What the start-up header says about the console.
+pub const HINT: &str = "Type `help` for the list of commands.";
 
 /// One line of the console.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -225,6 +228,58 @@ impl State {
         }
     }
 
+    /// The whole console as text: the header, the commands and their output.
+    pub fn console_text(&self) -> String {
+        let mut out = String::new();
+        for line in rsvsim_wave::banner::lines(HINT) {
+            out.extend(line.into_iter().map(|(_, t)| t));
+            out.push('\n');
+        }
+        out.push('\n');
+        for (kind, text) in &self.console {
+            if *kind == Kind::Cmd {
+                out.push_str("% ");
+            }
+            out.push_str(text);
+            out.push('\n');
+        }
+        out
+    }
+
+    /// `history`: list the commands typed, or save the console to a file.
+    fn history(&mut self, request: Result<history::Request, String>) {
+        let commands = || {
+            self.console
+                .iter()
+                .filter(|(k, _)| *k == Kind::Cmd)
+                .map(|(_, t)| t.as_str())
+        };
+        let said = match request {
+            Ok(history::Request::List) => Ok(history::list(commands())),
+            Ok(history::Request::Save {
+                path,
+                commands: only,
+                force,
+            }) => {
+                let text = if only {
+                    history::script(commands())
+                } else {
+                    self.console_text()
+                };
+                history::save(&path, &text, force).map(|s| vec![s])
+            }
+            Err(e) => Err(e),
+        };
+        match said {
+            Ok(lines) => {
+                for l in lines {
+                    self.log(Kind::Say, l);
+                }
+            }
+            Err(e) => self.log(Kind::Error, format!("error: {e}")),
+        }
+    }
+
     /// Apply one event. Returns true when it ends a command (`done`).
     pub fn apply(&mut self, e: Event) -> bool {
         match e {
@@ -336,6 +391,11 @@ impl State {
         }
         s
     }
+}
+
+/// Commands that still run when the debugger has ended.
+fn without_debugger(cmd: &str) -> bool {
+    cmd.starts_with('!') || history::parse(cmd).is_some()
 }
 
 /// A shell command started with `!` in the console: its output lines
@@ -484,6 +544,12 @@ impl Live {
             return;
         }
         self.state.log(Kind::Cmd, cmd.to_string());
+        // the window has the console, not the debugger
+        if let Some(request) = history::parse(cmd) {
+            self.state.history(request);
+            self.next();
+            return;
+        }
         if let Some(text) = cmd.strip_prefix('!') {
             let text = text.trim();
             if text.is_empty() {
@@ -562,8 +628,7 @@ impl Live {
             if self.state.apply(e) {
                 self.busy = false;
                 if !self.state.running {
-                    // shell commands can still run without a debugger
-                    self.queue.retain(|c| c.starts_with('!'));
+                    self.queue.retain(|c| without_debugger(c));
                 }
                 self.next();
             }
@@ -599,7 +664,7 @@ impl Live {
                     if self.state.apply(e) {
                         self.busy = false;
                         if !self.state.running {
-                            self.queue.retain(|c| c.starts_with('!'));
+                            self.queue.retain(|c| without_debugger(c));
                         }
                         self.next();
                     }
@@ -905,6 +970,15 @@ endmodule
         assert_eq!(st.now(), 20_000_000_000);
         assert_eq!(st.status(), "at 20 ps · slot 2 · $stop at tb.sv:7");
         assert_eq!(st.console[0], (Kind::Say, "breakpoint 1 at 30 ps".into()));
+        st.log(Kind::Cmd, "step".into());
+        st.history(Ok(history::Request::List));
+        assert_eq!(
+            st.console.last().unwrap(),
+            &(Kind::Say, "     1  step".into())
+        );
+        let text = st.console_text();
+        assert!(text.contains(HINT), "{text}");
+        assert!(text.ends_with("% step\n     1  step\n"), "{text}");
         assert!(parse_event("not json").is_none());
     }
 }

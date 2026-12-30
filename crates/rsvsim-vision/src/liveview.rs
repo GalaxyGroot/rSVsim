@@ -71,6 +71,50 @@ fn short(name: &str) -> &str {
     name.strip_prefix("TOP.").unwrap_or(name)
 }
 
+/// The start-up header of the console, in one piece so that its lines join.
+fn banner(ui: &egui::Ui) -> egui::text::LayoutJob {
+    use rsvsim_wave::banner::{Ink, lines};
+    let dark = ui.visuals().dark_mode;
+    let font = egui::TextStyle::Monospace.resolve(ui.style());
+    let mut job = egui::text::LayoutJob::default();
+    for (i, line) in lines(crate::live::HINT).into_iter().enumerate() {
+        if i > 0 {
+            job.append(
+                "\n",
+                0.0,
+                egui::TextFormat::simple(font.clone(), p().text),
+            );
+        }
+        for (ink, text) in line {
+            let rgb = egui::Color32::from_rgb;
+            let side = rgb(84, 66, 165);
+            let color = match (ink, dark) {
+                (Ink::Text, _) => p().text,
+                (Ink::Pin, true) => rgb(150, 142, 195),
+                (Ink::Pin, false) => rgb(125, 115, 175),
+                (Ink::Face | Ink::Edge, true) => rgb(190, 178, 250),
+                (Ink::Face | Ink::Edge, false) => rgb(150, 132, 232),
+                (Ink::Side, _) => side,
+                (Ink::Screen, _) => rgb(95, 222, 130),
+                (Ink::Clock, true) => rgb(120, 170, 240),
+                (Ink::Clock, false) => rgb(30, 90, 190),
+                (Ink::Data, true) => rgb(90, 210, 125),
+                (Ink::Data, false) => rgb(20, 135, 60),
+                (Ink::Bus, true) => rgb(240, 170, 80),
+                (Ink::Bus, false) => rgb(185, 95, 0),
+            };
+            let mut format = egui::TextFormat::simple(font.clone(), color);
+            format.background = match ink {
+                Ink::Edge => side,
+                Ink::Screen => rgb(32, 24, 84),
+                _ => egui::Color32::TRANSPARENT,
+            };
+            job.append(&text, 0.0, format);
+        }
+    }
+    job
+}
+
 impl LiveView {
     pub fn new(live: Live) -> Self {
         let st = &live.state;
@@ -449,6 +493,8 @@ impl LiveView {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
+                ui.add(egui::Label::new(banner(ui)).extend());
+                ui.add_space(8.0);
                 for (kind, text) in &self.live.state.console {
                     let (prefix, c) = match kind {
                         Kind::Cmd => ("% ", p().cmd),
@@ -521,6 +567,31 @@ impl LiveView {
         if bg.clicked() {
             ui.memory_mut(|m| m.request_focus(prompt_id));
         }
+        bg.context_menu(|ui| {
+            if ui.button("Copy All").clicked() {
+                ui.ctx().copy_text(self.live.state.console_text());
+                ui.close();
+            }
+            if ui.button("Save Output…").clicked() {
+                ui.close();
+                self.save_console();
+            }
+        });
+    }
+
+    /// Write the console to a file chosen in the system's file window.
+    fn save_console(&mut self) {
+        let Some(path) = crate::help::save_text_as() else {
+            return;
+        };
+        let st = &mut self.live.state;
+        let line = match std::fs::write(&path, st.console_text()) {
+            Ok(()) => (Kind::Say, format!("saved {}", path.display())),
+            Err(e) => {
+                (Kind::Error, format!("can't write {}: {e}", path.display()))
+            }
+        };
+        st.console.push(line);
     }
 
     fn points(&mut self, ui: &mut egui::Ui) {

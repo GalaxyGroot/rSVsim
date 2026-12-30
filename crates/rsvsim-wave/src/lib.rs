@@ -6,8 +6,10 @@
 mod trace;
 
 pub mod analysis;
+pub mod banner;
 pub mod csv;
 pub mod expr;
+pub mod history;
 pub mod measure;
 pub mod plot;
 pub mod raw;

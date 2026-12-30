@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.13
+
+- The debugger console of `rsvsim-vision`, and `rsvsim debug` in a terminal, start with the rSVsim logo and version.
+- `history` in the debugger lists the commands typed. In `rsvsim-vision`, `history save FILE` writes the whole console
+  to a file; `-commands` writes only the commands (in a terminal too) and `-force` replaces a file.
+- A right click in the console has Copy All and Save Output.
+
 ## 0.1.12
 
 - `rsvsim-vision`: a file opens with empty plots, whatever its type and size: pick the signals in the list, or name
