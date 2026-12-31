@@ -25,6 +25,7 @@ use std::{
 };
 
 use rsvsim_project::Project;
+use rsvsim_toolchain::docker;
 use rsvsim_wave::history;
 
 use crate::{
@@ -74,6 +75,30 @@ pub fn write_main_cpp(p: &Project) -> Result<(), String> {
         .map_err(|e| format!("can't write {}: {e}", path.display()))
 }
 
+/// How to start the simulation: the program itself, or in its container.
+struct Program {
+    exe: PathBuf,
+    args: Vec<String>,
+    docker: Option<sim::DockerCtx>,
+}
+
+impl Program {
+    fn command(&self) -> Result<Command, String> {
+        Ok(match &self.docker {
+            None => {
+                let mut c = Command::new(&self.exe);
+                c.args(&self.args);
+                c
+            }
+            Some(ctx) => {
+                let mut c = Command::new(&ctx.docker);
+                c.args(ctx.run.interactive(&self.exe, &self.args)?);
+                c
+            }
+        })
+    }
+}
+
 /// One running simulation.
 struct Sim {
     child: Child,
@@ -85,22 +110,25 @@ struct Sim {
 
 impl Sim {
     fn start(
-        exe: &Path,
-        args: &[String],
+        program: &Program,
         machine: bool,
     ) -> Result<(Self, Vec<String>), String> {
-        let mut child = Command::new(exe)
-            .args(args)
+        let mut command = program.command()?;
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
-            .map_err(|e| format!("can't run {}: {e}", exe.display()))?;
+            .map_err(|e| {
+                format!("can't run {}: {e}", command.get_program().display())
+            })?;
         let stdin = child.stdin.take().ok_or("no stdin for the simulation")?;
         let stdout =
             child.stdout.take().ok_or("no stdout for the simulation")?;
         let (tx, replies) = channel();
         let quiet = Arc::new(AtomicBool::new(false));
         let q = quiet.clone();
+        // file names from the container become this computer's
+        let root = program.docker.as_ref().map(|ctx| ctx.run.host_root.clone());
         thread::spawn(move || {
             let mut r = BufReader::new(stdout);
             let mut buf = Vec::new();
@@ -110,7 +138,10 @@ impl Sim {
                     Ok(0) | Err(_) => break,
                     Ok(_) => {}
                 }
-                let line = String::from_utf8_lossy(&buf);
+                let mut line = String::from_utf8_lossy(&buf);
+                if let Some(root) = &root {
+                    line = docker::to_host_text(root, &line).into();
+                }
                 let line = line.trim_end_matches(['\n', '\r']);
                 let (text, reply) = match line.find(MARK) {
                     Some(i) => (&line[..i], Some(&line[i + MARK.len()..])),
@@ -183,8 +214,7 @@ enum Point {
 
 struct Session {
     sim: Option<Sim>,
-    exe: PathBuf,
-    args: Vec<String>,
+    program: Program,
     /// Zeptoseconds per simulation time unit (the time precision).
     unit: Zs,
     signals: Vec<(String, u32)>,
@@ -211,7 +241,11 @@ struct Stopped {
 }
 
 fn parse_stopped(r: &str) -> Result<Stopped, String> {
-    let w: Vec<&str> = r.split_whitespace().collect();
+    // the file of a `$stop` may have spaces in its name
+    let w: Vec<&str> = match r.splitn(5, ' ').collect::<Vec<_>>() {
+        w if w.get(3) == Some(&"stop") => w,
+        _ => r.split_whitespace().collect(),
+    };
     match w.as_slice() {
         ["stopped", t, s, reason @ ..] => Ok(Stopped {
             time: t.parse().map_err(|_| format!("bad reply {r}"))?,
@@ -564,7 +598,7 @@ impl Session {
         if let Some(s) = self.sim.take() {
             s.stop();
         }
-        let (mut sim, _) = Sim::start(&self.exe, &self.args, self.machine)?;
+        let (mut sim, _) = Sim::start(&self.program, self.machine)?;
         sim.quiet.store(true, Ordering::SeqCst);
         self.pokes.retain(|(s, _, _)| *s <= target);
         let mut slot = 0u64;
@@ -794,9 +828,8 @@ impl Session {
             "wave" => match wave::latest_trace(&self.trace_root) {
                 Some(f) => {
                     let config = sim::load_config()?;
-                    let v = wave::find_viewer(&config).ok_or(
-                        "no waveform viewer found (see `rsvsim doctor`)",
-                    )?;
+                    let v = wave::find_viewer(&config)
+                        .ok_or(wave::VISION_MISSING)?;
                     let (program, args) = wave::viewer_command(&v, &f);
                     Command::new(&program)
                         .args(&args)
@@ -834,11 +867,6 @@ impl Session {
 /// same arguments and drives it.
 pub fn gui(g: Global, build: &BuildArgs, mcp: Option<u16>) -> CmdResult {
     let config = sim::load_config()?;
-    if sim::use_docker(&config, build.backend) {
-        return Err(
-            "rsvsim debug runs natively only; drop --backend docker".into()
-        );
-    }
     let mut args = build.clone();
     args.purpose = Purpose::Debug;
     let p = sim::load_project(&args.design, g.json)?;
@@ -894,13 +922,6 @@ pub fn run(
     machine: bool,
 ) -> CmdResult {
     let config = sim::load_config()?;
-    if sim::use_docker(&config, build.backend) {
-        return Err(
-            "rsvsim debug runs natively only (it talks to the simulation interactively); \
-             drop --backend docker"
-                .into(),
-        );
-    }
     let script = match commands {
         Some(f) => fs::read_to_string(f)
             .map_err(|e| format!("can't read {}: {e}", f.display()))?,
@@ -909,14 +930,18 @@ pub fn run(
     let mut args = build.clone();
     args.purpose = Purpose::Debug;
     let p = sim::load_project(&args.design, g.json)?;
-    let (project, report, _, _) =
+    let (project, report, _, docker) =
         sim::build_loaded(g, &config, p, &args, "debug")?;
-    let exe = report.output.clone();
     let mut run_args = vec!["+verilator+quiet".to_string()];
     run_args.extend(project.run_args.iter().cloned());
     run_args.extend(sim_args.iter().cloned());
 
-    let (mut sim, ready) = Sim::start(&exe, &run_args, machine)?;
+    let program = Program {
+        exe: report.output,
+        args: run_args,
+        docker,
+    };
+    let (mut sim, ready) = Sim::start(&program, machine)?;
     let precision: i32 =
         ready.get(2).and_then(|s| s.parse().ok()).unwrap_or(-12);
     let unit = 10u128.pow((precision + 21).max(0) as u32);
@@ -942,8 +967,7 @@ pub fn run(
         .unwrap_or_default();
     let mut s = Session {
         sim: Some(sim),
-        exe,
-        args: run_args,
+        program,
         unit,
         signals,
         points: BTreeMap::new(),
@@ -1083,6 +1107,8 @@ mod tests {
         let s = parse_stopped("stopped 85000 18 break 1").unwrap();
         assert_eq!((s.time, s.slot), (85000, 18));
         assert_eq!(s.reason, ["break", "1"]);
+        let s = parse_stopped(r"stopped 1 2 stop D:\my work\tb.sv:13").unwrap();
+        assert_eq!(s.reason, ["stop", r"D:\my work\tb.sv:13"]);
         assert!(parse_stopped("value 8 0101").is_err());
     }
 

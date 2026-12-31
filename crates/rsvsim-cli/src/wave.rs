@@ -39,32 +39,13 @@ pub fn latest_trace(root: &Path) -> Option<PathBuf> {
         .map(|(_, p)| p)
 }
 
-/// The viewer: `tools.wave_viewer`, else Surfer or GTKWave on PATH, else
-/// (macOS) their apps in /Applications or ~/Applications.
+/// The viewer: rsvsim-vision, unless `tools.wave_viewer` names another.
 pub fn find_viewer(config: &rsvsim_toolchain::rc::Config) -> Option<PathBuf> {
     let extra = toolchain::extra_dirs(config);
-    if let Some(v) = config.get_str("tools.wave_viewer") {
-        return Some(resolve(v, &extra));
+    match config.get_str("tools.wave_viewer") {
+        Some(v) => Some(resolve(v, &extra)),
+        None => find_vision(&os::search_dirs(&extra)),
     }
-    let dirs = os::search_dirs(&extra);
-    for name in ["surfer", "gtkwave"] {
-        if let Some(p) = os::find_in(name, &dirs) {
-            return Some(p);
-        }
-    }
-    if cfg!(target_os = "macos") {
-        let mut app_dirs = vec![PathBuf::from("/Applications")];
-        app_dirs.extend(os::home_dir().map(|h| h.join("Applications")));
-        for d in app_dirs {
-            for app in ["Surfer.app", "gtkwave.app", "GTKWave.app"] {
-                let p = d.join(app);
-                if p.is_dir() {
-                    return Some(p);
-                }
-            }
-        }
-    }
-    find_vision(&dirs)
 }
 
 /// rsvsim's own viewer: `rsvsim-vision` next to this program, else on PATH;
@@ -116,11 +97,6 @@ pub fn viewer_command(viewer: &Path, trace: &Path) -> (PathBuf, Vec<String>) {
     }
 }
 
-const NO_VIEWER: &str = "no waveform viewer found. Install Surfer (https://surfer-project.org) \
-     or GTKWave (Linux: `sudo apt install gtkwave`), or put rsvsim-vision next to rsvsim; \
-     if it isn't on PATH, save it with \
-     `rsvsim config set tools.wave_viewer <path>`";
-
 /// The given trace, or the newest one in the project.
 pub fn trace_path(cwd: &Path, file: Option<&str>) -> Result<PathBuf, String> {
     Ok(match file {
@@ -154,7 +130,7 @@ pub fn open(g: Global, file: Option<&str>) -> CmdResult {
     let config = load_config()?;
     let shown = crate::render::display_path(&trace, &cwd);
     let Some(viewer) = find_viewer(&config) else {
-        return Err(format!("{NO_VIEWER}\ntrace: {shown}"));
+        return Err(format!("{VISION_MISSING}\ntrace: {shown}"));
     };
     let (program, args) = viewer_command(&viewer, &trace);
     Command::new(&program)
@@ -440,7 +416,8 @@ pub fn diff(g: Global, o: DiffOpts) -> CmdResult {
 
     let viewer = if o.open && first.is_some() {
         let config = load_config()?;
-        let v = find_viewer(&config).ok_or_else(|| NO_VIEWER.to_string())?;
+        let v =
+            find_viewer(&config).ok_or_else(|| VISION_MISSING.to_string())?;
         let (program, args) = viewer_command(&v, &pb);
         Command::new(&program)
             .args(&args)
@@ -987,14 +964,14 @@ mod tests {
     #[test]
     fn apps_open_through_open() {
         let t = Path::new("/p/a.vcd");
-        let (p, a) = viewer_command(Path::new("/Applications/Surfer.app"), t);
+        let (p, a) = viewer_command(Path::new("/Applications/Viewer.app"), t);
         assert_eq!(p, PathBuf::from("open"));
-        assert_eq!(a, ["-a", "/Applications/Surfer.app", "/p/a.vcd"]);
-        let (p, a) = viewer_command(Path::new("/usr/bin/gtkwave"), t);
+        assert_eq!(a, ["-a", "/Applications/Viewer.app", "/p/a.vcd"]);
+        let (p, a) = viewer_command(Path::new("/usr/bin/viewer"), t);
         assert_eq!(
             (p, a),
             (
-                PathBuf::from("/usr/bin/gtkwave"),
+                PathBuf::from("/usr/bin/viewer"),
                 vec!["/p/a.vcd".to_string()]
             )
         );

@@ -4,7 +4,7 @@
 #   rsvsim run --watch         (edit tb/tb_counter.sv and save)
 #   rsvsim run --verbose       (shows commands and Verilator's end-of-run report)
 #   rsvsim cov                 (coverage summary; annotated sources in build/)
-#   rsvsim wave                (opens counter.vcd in Surfer or GTKWave)
+#   rsvsim vision              (opens counter.vcd in a window)
 #   rsvsim wave query q --at 112ns, or --first "q==5"   (read the trace here)
 #   rsvsim plot clk q q:analog -o build/q.png             (or .svg, .html)
 #   rsvsim test-sv             (runs the testbench as a test; --junit report.xml for CI)

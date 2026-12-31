@@ -139,32 +139,7 @@ pub fn run(json: bool, yes: bool, cxx_arg: Option<&str>) -> CmdResult {
         .or_else(|| v_checked.iter().find(|v| v.usable()));
 
     let target = rc::write_target(&ctx).map_err(|e| e.to_string())?;
-    let mut updates: Vec<(&str, Value)> = vec![
-        ("tools.cxx", Value::Str(chosen.path.display().to_string())),
-        ("checked.cxx_version", Value::Str(chosen.version.clone())),
-        ("checked.cxx_coroutines", Value::Bool(chosen.coroutines)),
-        (
-            "checked.cxx_coroutine_flags",
-            Value::List(chosen.coroutine_flags.clone()),
-        ),
-        ("checked.date", Value::Str(os::today())),
-    ];
-    if let Some(kind) = chosen.kind.rc_name() {
-        updates.push(("tools.cxx_kind", Value::Str(kind.into())));
-    }
-    if let Some(v) = &chosen.vcvars {
-        updates.push(("msvc.vcvars", Value::Str(v.display().to_string())));
-    }
-    if let Some(v) = v_chosen {
-        updates.push((
-            "tools.verilator",
-            Value::Str(v.path.display().to_string()),
-        ));
-        if let Some(ver) = &v.version {
-            updates
-                .push(("checked.verilator_version", Value::Str(ver.clone())));
-        }
-    }
+    let updates = tool_updates(&chosen, v_chosen);
     rc::update_file(&target, &updates).map_err(|e| e.to_string())?;
 
     if json {
@@ -220,6 +195,40 @@ pub fn run(json: bool, yes: bool, cxx_arg: Option<&str>) -> CmdResult {
     }
     println!("Saved to {}", target.display());
     Ok(ExitCode::SUCCESS)
+}
+
+/// What `.rsvsimrc` gets for a compiler and Verilator on this computer.
+pub(crate) fn tool_updates(
+    chosen: &Compiler,
+    v_chosen: Option<&Verilator>,
+) -> Vec<(&'static str, Value)> {
+    let mut updates: Vec<(&str, Value)> = vec![
+        ("tools.cxx", Value::Str(chosen.path.display().to_string())),
+        ("checked.cxx_version", Value::Str(chosen.version.clone())),
+        ("checked.cxx_coroutines", Value::Bool(chosen.coroutines)),
+        (
+            "checked.cxx_coroutine_flags",
+            Value::List(chosen.coroutine_flags.clone()),
+        ),
+        ("checked.date", Value::Str(os::today())),
+    ];
+    if let Some(kind) = chosen.kind.rc_name() {
+        updates.push(("tools.cxx_kind", Value::Str(kind.into())));
+    }
+    if let Some(v) = &chosen.vcvars {
+        updates.push(("msvc.vcvars", Value::Str(v.display().to_string())));
+    }
+    if let Some(v) = v_chosen {
+        updates.push((
+            "tools.verilator",
+            Value::Str(v.path.display().to_string()),
+        ));
+        if let Some(ver) = &v.version {
+            updates
+                .push(("checked.verilator_version", Value::Str(ver.clone())));
+        }
+    }
+    updates
 }
 
 /// Find and check compilers; `cxx_arg` (from `--cxx`) and the configured

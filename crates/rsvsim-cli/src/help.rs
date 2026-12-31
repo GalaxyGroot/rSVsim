@@ -51,8 +51,16 @@ Docker instead.",
     },
     Page {
         path: "doctor",
-        details: "",
-        examples: &["rsvsim doctor", "rsvsim doctor --json"],
+        details: "\
+Shows where Verilator and ngspice run: on this computer or in the Docker image
+`docker.image`. When a tool is found but not saved in .rsvsimrc, or the saved
+one is gone, it asks where to run it, shows the lines to save, and writes them
+only if you agree. With --json, or outside a terminal, it only suggests them.",
+        examples: &[
+            "rsvsim doctor",
+            "rsvsim doctor --choose",
+            "rsvsim doctor --json",
+        ],
     },
     Page {
         path: "config",
@@ -115,6 +123,7 @@ The exit status is the simulator's.",
         examples: &[
             "rsvsim debug",
             "rsvsim debug --gui",
+            "rsvsim debug --gui --backend docker",
             "rsvsim debug -x commands.txt --trace vcd",
         ],
     },
@@ -150,16 +159,17 @@ The exit status is cargo's.",
     Page {
         path: "wave",
         details: "\
-Without a command, opens the latest trace.",
+Prints answers in the terminal. To see the waves in a window: `rsvsim vision`;
+to measure a signal (frequency, RMS, rise time): `rsvsim calc`.",
         examples: &[
-            "rsvsim wave",
             "rsvsim wave query q --at 112ns",
+            "rsvsim wave query --first \"q==5\"",
             "rsvsim wave diff before.vcd after.fst",
         ],
     },
     Page {
         path: "wave open",
-        details: "",
+        details: "The same as `rsvsim vision`.",
         examples: &["rsvsim wave open", "rsvsim wave open counter.vcd"],
     },
     Page {

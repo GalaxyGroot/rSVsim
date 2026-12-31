@@ -229,6 +229,8 @@ fn docker_build(
             .join(&name)
             .join(args.purpose.docker_dir()),
         prefix: format!("V{name}"),
+        main: (args.purpose == Purpose::Debug)
+            .then(|| crate::debug::main_cpp_path(project)),
         timing: project.timing,
         jobs,
     }

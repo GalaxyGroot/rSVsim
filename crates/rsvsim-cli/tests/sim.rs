@@ -781,9 +781,50 @@ fn debug_session(p: &Path, script: &str, extra: &[&str]) -> (bool, String) {
 /// drops into the prompt, $finish is reported.
 #[test]
 fn debug_steps_breaks_peeks_pokes_and_steps_back() {
-    if !have_verilator() {
-        return;
+    if have_verilator() {
+        steps_and_breaks(&[]);
     }
+}
+
+/// The debugger in Docker: only where `RSVSIM_TEST_DOCKER` is set.
+#[test]
+fn debug_works_in_docker() {
+    if std::env::var_os("RSVSIM_TEST_DOCKER").is_some() {
+        steps_and_breaks(&["--backend", "docker"]);
+        speaks_json(&["--machine", "--backend", "docker"]);
+    }
+}
+
+/// A testbench with `$dumpvars` writes its trace in the debugger too.
+#[test]
+fn debug_writes_a_trace() {
+    let docker: &[&str] = &["--backend", "docker"];
+    for (run, extra) in [
+        (have_verilator(), &[][..]),
+        (std::env::var_os("RSVSIM_TEST_DOCKER").is_some(), docker),
+    ] {
+        if !run {
+            continue;
+        }
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("my design");
+        fs::create_dir(&p).unwrap();
+        fs::write(
+            p.join("t.sv"),
+            "module t; bit c; always #5 c = !c;\n\
+             initial begin $dumpfile(\"t.vcd\"); $dumpvars; #22 $finish; end\n\
+             endmodule\n",
+        )
+        .unwrap();
+        let args = [&["--trace", "vcd", "t.sv"], extra].concat();
+        let (ok, out) = debug_session(&p, "c\nq\n", &args);
+        assert!(ok && out.contains("$finish at 22"), "{out}");
+        let vcd = fs::read_to_string(p.join("t.vcd")).unwrap();
+        assert!(vcd.contains("#20"), "{vcd}");
+    }
+}
+
+fn steps_and_breaks(extra: &[&str]) {
     let d = tempfile::tempdir().unwrap();
     let p = d.path();
     fs::write(p.join("acc.sv"), ACC).unwrap();
@@ -796,7 +837,7 @@ fn debug_steps_breaks_peeks_pokes_and_steps_back() {
     let script = "step 3\np sum\nb sum>=28 && big\nc\np dut.sum\nback 2\np sum\n\
                   d\nw dut.sum\nc\nd\nset dut.sum 0x40\np sum\nstep 2\np sum\nback 1\np sum\n\
                   c\np sum\nc\nc\nq\n";
-    let (ok, out) = debug_session(p, script, &[]);
+    let (ok, out) = debug_session(p, script, extra);
     assert!(ok, "{out}");
     for want in [
         "rsvsim debug: tb at 0 (10 signals)",
@@ -825,7 +866,8 @@ fn debug_steps_breaks_peeks_pokes_and_steps_back() {
 
     // a command file runs first; an error in a script fails the command
     fs::write(p.join("cmds.txt"), "# comment\nuntil 50ns\np nope\n").unwrap();
-    let (ok, out) = debug_session(p, "q\n", &["-x", "cmds.txt"]);
+    let (ok, out) =
+        debug_session(p, "q\n", &[&["-x", "cmds.txt"], extra].concat());
     assert!(!ok, "{out}");
     assert!(out.contains("at 50 ns"), "{out}");
     assert!(out.contains("error: no signal `nope`"), "{out}");
@@ -983,9 +1025,12 @@ fn plot_matches_wave_query() {
 /// stops, breakpoints in `done`, and `reset` after stepping back.
 #[test]
 fn debug_machine_mode_speaks_json() {
-    if !have_verilator() {
-        return;
+    if have_verilator() {
+        speaks_json(&["--machine"]);
     }
+}
+
+fn speaks_json(extra: &[&str]) {
     let d = tempfile::tempdir().unwrap();
     let p = d.path();
     fs::write(p.join("acc.sv"), ACC).unwrap();
@@ -996,7 +1041,7 @@ fn debug_machine_mode_speaks_json() {
     )
     .unwrap();
     let script = "b sum>=28 && big\nc\nback 2\nset dut.sum 0x40\nc\nnope\n!echo shell-hi\nls\nq\n";
-    let (ok, out) = debug_session(p, script, &["--machine"]);
+    let (ok, out) = debug_session(p, script, extra);
     assert!(ok, "{out}");
     let events: Vec<serde_json::Value> = out
         .split("\n--- stderr")

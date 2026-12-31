@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.14
+
+- `rsvsim debug` and `debug --gui` work with Docker (`--backend docker`, or `build.backend = docker`).
+- `rsvsim doctor` shows where Verilator and ngspice run, on this computer or in the Docker image, and offers to save
+  the choice in `.rsvsimrc`; nothing is written before you agree. `rsvsim doctor --choose` asks again.
+- `doctor` no longer reports Verilator and the C++ compiler as missing when they run in Docker.
+- Windows: `ngspice_con.exe` is used instead of `ngspice.exe`, so no message box or window opens.
+- `rsvsim wave` is for checks in the terminal (`query`, `diff`) and `rsvsim vision` for the window. Plain `rsvsim wave`
+  still opens the window: `rsvsim-vision`; GTKWave and Surfer are no longer looked for.
+- Fixed: `rsvsim debug` stopped at the start with a testbench that writes a trace (`$dumpvars`).
+
 ## 0.1.13
 
 - The debugger console of `rsvsim-vision`, and `rsvsim debug` in a terminal, start with the rSVsim logo and version.

@@ -115,6 +115,17 @@ impl DockerRun {
         r.entrypoint = Some(exe_c);
         Ok(r.args(args))
     }
+
+    /// `program`, with its stdin connected.
+    pub fn interactive(
+        &self,
+        exe: &Path,
+        args: &[String],
+    ) -> Result<Vec<String>, String> {
+        let mut a = self.program(exe, args)?;
+        a.insert(2, "--interactive".into()); // after "run --rm"
+        Ok(a)
+    }
 }
 
 /// Host paths in Verilator options become container paths: a whole
@@ -199,7 +210,7 @@ pub fn map_sources(
         .collect()
 }
 
-/// A `--binary` build in the container.
+/// A build of a program in the container.
 #[derive(Clone, Debug)]
 pub struct DockerBuild {
     pub docker: PathBuf,
@@ -211,6 +222,9 @@ pub struct DockerBuild {
     pub mdir: PathBuf,
     /// `V<name>`: the program's name.
     pub prefix: String,
+    /// The C++ file with the program's own `main` (inside the project); `None`
+    /// takes Verilator's.
+    pub main: Option<PathBuf>,
     pub timing: bool,
     /// Parallel C++ jobs (0: all cores).
     pub jobs: usize,
@@ -232,8 +246,11 @@ impl DockerBuild {
                         self.mdir.display()
                     )
                 })?;
-        let mut flags: Vec<String> = vec![
-            "--binary".into(),
+        let mut flags: Vec<String> = match self.main {
+            None => vec!["--binary".into()],
+            Some(_) => ["--cc", "--exe", "--build"].map(String::from).into(),
+        };
+        flags.extend([
             "-j".into(),
             self.jobs.to_string(),
             "--Mdir".into(),
@@ -246,12 +263,14 @@ impl DockerBuild {
                 "--no-timing"
             }
             .into(),
-        ];
+        ]);
         if let Some(t) = &self.top {
             flags.extend(["--top-module".into(), t.clone()]);
         }
         flags.extend(self.verilator_args.iter().cloned());
-        self.run.verilator(&flags, &self.sources)
+        let sources: Vec<PathBuf> =
+            self.sources.iter().chain(&self.main).cloned().collect();
+        self.run.verilator(&flags, &sources)
     }
 }
 
@@ -491,6 +510,7 @@ mod tests {
             ],
             mdir: "/home/u/proj/build/tb/docker".into(),
             prefix: "Vtb".into(),
+            main: None,
             timing: true,
             jobs: 4,
         };
@@ -514,6 +534,15 @@ mod tests {
             ),
             "{run_args}"
         );
+        let own = DockerBuild {
+            main: Some("/home/u/proj/build/main.cpp".into()),
+            ..b.clone()
+        };
+        let a = own.args().unwrap().join(" ");
+        assert!(a.contains(" --cc --exe --build -j 4 "), "{a}");
+        assert!(a.ends_with(" /work/tb.sv /work/build/main.cpp"), "{a}");
+        let live = b.run.interactive(&b.exe(), &[]).unwrap().join(" ");
+        assert!(live.starts_with("run --rm --interactive "), "{live}");
         let outside = DockerBuild {
             sources: vec!["/tmp/x.sv".into()],
             ..b
@@ -536,6 +565,7 @@ mod tests {
             verilator_args: vec![],
             mdir: mdir.clone(),
             prefix: "Vtb".into(),
+            main: None,
             timing: true,
             jobs: 1,
         };

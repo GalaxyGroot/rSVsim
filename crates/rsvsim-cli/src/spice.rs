@@ -4,6 +4,7 @@
 //! `spice.backend = docker` (or `--backend docker`) it runs in the Docker image.
 
 use std::{
+    io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     process::{Command, ExitCode},
 };
@@ -23,22 +24,79 @@ use crate::{
     toolchain, wave,
 };
 
-/// `tools.ngspice`, else `ngspice` on the search path.
+/// `tools.ngspice`, else `ngspice` on the search path. On Windows its console
+/// program, when both are there.
 pub fn find_ngspice(config: &Config) -> Option<PathBuf> {
-    let extra = toolchain::extra_dirs(config);
-    if let Some(p) = config.get_str("tools.ngspice") {
-        return Some(resolve(p, &extra));
+    match config.get_str("tools.ngspice") {
+        Some(p) => {
+            Some(for_console(resolve(p, &toolchain::extra_dirs(config))))
+        }
+        None => detect_ngspice(config),
     }
-    os::find_in("ngspice", &os::search_dirs(&extra))
+}
+
+/// The `ngspice` on the search path.
+pub fn detect_ngspice(config: &Config) -> Option<PathBuf> {
+    let dirs = os::search_dirs(&toolchain::extra_dirs(config));
+    os::find_in("ngspice", &dirs).map(for_console)
+}
+
+fn for_console(ngspice: PathBuf) -> PathBuf {
+    if cfg!(windows) {
+        console_program(ngspice)
+    } else {
+        ngspice
+    }
+}
+
+/// ngspice for Windows has a program with a window, `ngspice.exe`, and one
+/// for the console, `ngspice_con.exe`. The first shows message boxes and
+/// prints nothing.
+fn console_program(ngspice: PathBuf) -> PathBuf {
+    let named = |n: &str| {
+        ngspice
+            .file_name()
+            .is_some_and(|f| f.eq_ignore_ascii_case(n))
+    };
+    let console = ngspice.with_file_name("ngspice_con.exe");
+    if (named("ngspice.exe") || named("ngspice")) && console.is_file() {
+        return console;
+    }
+    ngspice
+}
+
+/// Is this a Windows program with a window (not a console program)?
+fn has_window(program: &Path) -> bool {
+    let read = || -> Option<u16> {
+        let mut f = std::fs::File::open(program).ok()?;
+        let mut at = |pos: u64, buf: &mut [u8]| {
+            f.seek(SeekFrom::Start(pos)).ok()?;
+            f.read_exact(buf).ok()
+        };
+        let mut pe = [0; 4];
+        at(0x3c, &mut pe)?;
+        let mut subsystem = [0; 2];
+        // the PE signature, the file header, then 68 bytes in
+        at(u64::from(u32::from_le_bytes(pe)) + 24 + 68, &mut subsystem)?;
+        Some(u16::from_le_bytes(subsystem))
+    };
+    read() == Some(2) // IMAGE_SUBSYSTEM_WINDOWS_GUI
 }
 
 /// `ngspice-45` or `ngspice revision 30`: the version line, if it runs.
 pub fn version(ngspice: &Path) -> Option<String> {
+    if cfg!(windows) && has_window(ngspice) {
+        return None; // it would wait for a click on a message box
+    }
     let out = Command::new(ngspice).arg("--version").output().ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
+    version_line(&String::from_utf8_lossy(&out.stdout))
+}
+
+pub fn version_line(text: &str) -> Option<String> {
     text.lines()
-        .find(|l| l.contains("ngspice") && !l.trim().starts_with('*'))
-        .map(|l| l.trim().trim_start_matches("** ").to_string())
+        .map(|l| l.trim_start_matches(['*', ' ']).trim_end())
+        .find(|l| l.starts_with("ngspice"))
+        .map(|l| l.split(" : ").next().unwrap_or(l).to_string())
 }
 
 /// `--backend`, else `spice.backend` in `.rsvsimrc` (default native).
@@ -346,6 +404,39 @@ pub fn run(g: Global, o: SpiceOpts) -> CmdResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_console_ngspice_is_used() {
+        let dir = std::env::temp_dir()
+            .join(format!("rsvsim-ngspice-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let window = dir.join("ngspice.exe");
+        // alone, as MSYS2's
+        assert_eq!(console_program(window.clone()), window);
+        let console = dir.join("ngspice_con.exe");
+        std::fs::write(&console, "").unwrap();
+        assert_eq!(console_program(window), console);
+        let other = dir.join("myspice.exe");
+        assert_eq!(console_program(other.clone()), other);
+        // a file that is no program
+        assert!(!has_window(&console));
+        std::fs::remove_dir_all(&dir).unwrap();
+        #[cfg(windows)]
+        {
+            let system = PathBuf::from(std::env::var_os("WINDIR").unwrap());
+            assert!(has_window(&system.join("explorer.exe")));
+            assert!(!has_window(&system.join("System32/cmd.exe")));
+        }
+    }
+
+    #[test]
+    fn the_version_line() {
+        let new = "******\n** ngspice-47 : Circuit level simulation program\n";
+        assert_eq!(version_line(new).as_deref(), Some("ngspice-47"));
+        let old = "ngspice compiled from ngspice revision 30\n";
+        assert_eq!(version_line(old).as_deref(), Some(old.trim()));
+        assert_eq!(version_line("** The team\n"), None);
+    }
 
     #[test]
     fn the_container_sees_the_folder_with_the_files() {

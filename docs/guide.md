@@ -38,10 +38,13 @@ newer, and let rsvsim find them:
 ```sh
 rsvsim setup      # finds and checks the compiler and Verilator, saves them in ~/.rsvsimrc
 rsvsim doctor     # shows what is found or missing, with the fix for your OS
+rsvsim doctor --choose    # choose where Verilator and ngspice run: this computer or Docker
 ```
 
 No Verilator at all? Install Docker and add `--backend docker` (or
-`rsvsim config set build.backend docker`): everything then runs in Verilator's official image.
+`rsvsim config set build.backend docker`): everything then runs in Verilator's official image,
+the debugger too. `rsvsim doctor` offers to save such a choice in `.rsvsimrc` and asks before it
+writes.
 
 ## Use
 
@@ -53,7 +56,6 @@ rsvsim run --watch                 # rerun on every save
 rsvsim lint                        # Verilator's lint, with readable errors
 rsvsim test-sv --junit report.xml  # all testbenches in parallel, JUnit for CI
 rsvsim cov                         # coverage summary + annotated sources
-rsvsim wave                        # open the trace in Surfer or GTKWave
 rsvsim wave query q --at 112ns     # a value from the trace
 rsvsim wave query --first "q==5"   # when a condition first holds
 rsvsim wave diff before.vcd after.fst   # where two runs first differ
@@ -264,7 +266,6 @@ phase; double-click a vector to add it, right-click for dB/phase/magnitude/real/
 `--analysis ac|dc|tran`, or its number in the file, picks the one to open first.
 `--cursors 25ns,65ns` (or `1k,1MEG`) places the cursors, `--screenshot out.png` saves the window and quits.
 On Linux the window needs X11 or Wayland (any desktop has them); `rsvsim` itself doesn't.
-`rsvsim wave` also uses `rsvsim-vision` when neither Surfer nor GTKWave is installed.
 
 ### MCP server
 

@@ -76,7 +76,7 @@ pub const KEYS: &[KeySpec] = &[
     KeySpec {
         key: "tools.wave_viewer",
         kind: Kind::Path,
-        help: "waveform viewer: surfer, gtkwave, or a path",
+        help: "another waveform viewer for `rsvsim wave` (default rsvsim-vision)",
     },
     KeySpec {
         key: "tools.ngspice",

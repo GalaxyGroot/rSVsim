@@ -9,13 +9,18 @@
 #include "verilated.h"
 #include "verilated_vpi.h"
 
+#include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
+#include <deque>
 #include <iostream>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -26,6 +31,38 @@ std::string g_stop_where;
 void reply(const std::string& s) {
     std::printf("\x1e@rsv %s\n", s.c_str());
     std::fflush(stdout);
+}
+
+// The commands, read in a thread of their own: when `rsvsim debug` is gone
+// (stdin closed), a running `cont` has to end too, or it would stay behind.
+std::mutex g_mutex;
+std::condition_variable g_arrived;
+std::deque<std::string> g_lines;
+bool g_no_more = false;
+std::atomic<bool> g_alone{false};
+
+void read_commands() {
+    std::string line;
+    bool quit = false;
+    while (!quit && std::getline(std::cin, line)) {
+        quit = line == "quit";
+        const std::lock_guard<std::mutex> lock{g_mutex};
+        g_lines.push_back(line);
+        g_arrived.notify_one();
+    }
+    if (!quit) g_alone = true;
+    const std::lock_guard<std::mutex> lock{g_mutex};
+    g_no_more = true;
+    g_arrived.notify_one();
+}
+
+bool next_command(std::string& line) {
+    std::unique_lock<std::mutex> lock{g_mutex};
+    g_arrived.wait(lock, [] { return !g_lines.empty() || g_no_more; });
+    if (g_lines.empty()) return false;
+    line = g_lines.front();
+    g_lines.pop_front();
+    return true;
 }
 
 vpiHandle find(const std::string& name) {
@@ -133,6 +170,7 @@ void vl_stop(const char* filename, int linenum, const char* hier) VL_MT_UNSAFE {
 
 int main(int argc, char** argv) {
     const std::unique_ptr<VerilatedContext> ctx{new VerilatedContext};
+    ctx->traceEverOn(true);  // for $dumpvars, before time 0
     ctx->commandArgs(argc, argv);
     const std::unique_ptr<V@TOP@> top{new V@TOP@{ctx.get()}};
     uint64_t slots = 0;
@@ -178,8 +216,9 @@ int main(int argc, char** argv) {
     };
 
     reply("ready " + std::to_string(ctx->time()) + " " + std::to_string(ctx->timeprecision()));
+    std::thread reader{read_commands};
     std::string line;
-    while (std::getline(std::cin, line)) {
+    while (next_command(line)) {
         std::istringstream in(line);
         std::string cmd;
         in >> cmd;
@@ -187,7 +226,7 @@ int main(int argc, char** argv) {
             uint64_t n = 1;
             in >> n;
             std::string why;
-            for (uint64_t i = 0; i < n && !ended; ++i) {
+            for (uint64_t i = 0; i < n && !ended && !g_alone; ++i) {
                 why = advance(cmd == "step");
                 if (!why.empty() && (cmd == "step" || ended)) break;
             }
@@ -197,7 +236,7 @@ int main(int argc, char** argv) {
             uint64_t t = UINT64_MAX;
             if (cmd == "until") in >> t;
             std::string why;
-            while (!ended) {
+            while (!ended && !g_alone) {
                 if (!top->eventsPending()) { ended = true; why = "end"; break; }
                 if (top->nextTimeSlot() > t) break;
                 why = advance(true);
@@ -288,6 +327,7 @@ int main(int argc, char** argv) {
             reply("error unknown command " + cmd);
         }
     }
+    reader.join();  // it ended with `quit` or the end of stdin
     top->final();
     reply("bye");
     return 0;

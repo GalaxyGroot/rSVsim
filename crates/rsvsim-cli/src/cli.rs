@@ -47,7 +47,11 @@ pub enum Command {
         action: ConfigAction,
     },
     /// Check the toolchain and print the fix for anything missing.
-    Doctor,
+    Doctor {
+        /// Choose again where Verilator and ngspice run.
+        #[arg(long)]
+        choose: bool,
+    },
     /// Create rsvsim.toml for the .sv and .v files in this folder.
     Init {
         /// Replace an existing rsvsim.toml.
@@ -110,7 +114,7 @@ pub enum Command {
         #[arg(long)]
         watch: bool,
     },
-    /// Open, query or compare waveforms.
+    /// Check waveforms in the terminal: read values, compare two runs.
     Wave {
         #[command(subcommand)]
         action: Option<WaveAction>,
@@ -337,7 +341,8 @@ pub enum ConfigAction {
 
 #[derive(Subcommand)]
 pub enum WaveAction {
-    /// Open the latest (or given) trace in a viewer.
+    /// Open the latest (or given) trace in rsvsim-vision.
+    #[command(hide = true)]
     Open {
         /// The trace file; defaults to the latest one.
         file: Option<String>,
@@ -382,7 +387,7 @@ pub enum WaveAction {
         /// Differing signals to list.
         #[arg(long, default_value_t = 10)]
         show: usize,
-        /// Open B in the waveform viewer when they differ.
+        /// Open B in rsvsim-vision when they differ.
         #[arg(long)]
         open: bool,
         #[command(flatten)]

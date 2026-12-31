@@ -41,7 +41,7 @@ fn main() -> ExitCode {
         verbose: cli.verbose,
     };
     let result = match &cli.command {
-        Command::Doctor => doctor::run(json),
+        Command::Doctor { choose } => doctor::run(json, *choose),
         Command::Init { force } => init::run(json, *force),
         Command::Lint {
             design,
