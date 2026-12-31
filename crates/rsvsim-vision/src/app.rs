@@ -20,12 +20,16 @@ use rsvsim_wave::{
 };
 
 use crate::calculator::Calculator;
+use crate::eyeview::EyePanel;
+use crate::meters::{self, Hit, Tool};
 use crate::model::{
     Model, PALETTE_LEN, Plots, Scope, Units, contains_ci, session_path,
     tick_text, y_axis,
 };
+use crate::spectrum::SpectrumPanel;
 use crate::tabs::{Ask, Chrome, Nav, Page};
 use crate::theme::p;
+use crate::versus::VersusPanel;
 
 fn level_color(l: Level) -> Color32 {
     match l {
@@ -202,6 +206,9 @@ pub struct App {
     pub shot: Shot,
     ui: AnalysisUi,
     pub calc: Calculator,
+    pub spectrum: SpectrumPanel,
+    pub eye: EyePanel,
+    pub versus: VersusPanel,
     /// Live debugging (P8d, `rsvsim debug --gui`).
     pub live: Option<crate::liveview::LiveView>,
     help_open: bool,
@@ -221,6 +228,12 @@ pub struct App {
     drag_zoom: Option<f64>,
     /// Where the waves were right-clicked: time and the lane there.
     menu_at: Option<(Zs, Option<usize>)>,
+    /// The measurement or horizontal cursor there, and the analog signal
+    /// with its value at that height.
+    menu_hit: Option<Hit>,
+    menu_value: Option<(String, f64)>,
+    /// Measuring with the mouse.
+    pub tool: Tool,
     /// A signal being dragged from the tree or a lane's name.
     drag: Option<Dragged>,
     /// The widest value each signal showed in the name column (characters):
@@ -252,19 +265,19 @@ enum Drop {
 }
 
 /// A drawn row, for clicks and drops.
-struct Drawn {
-    rect: Rect,
-    lanes: Vec<usize>,
+pub(crate) struct Drawn {
+    pub rect: Rect,
+    pub lanes: Vec<usize>,
     /// The scale of each lane, for an analog panel.
-    scales: Vec<Scale>,
+    pub scales: Vec<Scale>,
     /// The compared file's row.
-    b: bool,
+    pub b: bool,
     window: usize,
 }
 
 /// How a curve's values map to the screen.
 #[derive(Clone, Copy)]
-struct Scale {
+pub(crate) struct Scale {
     lo: f64,
     hi: f64,
     top: f32,
@@ -272,10 +285,17 @@ struct Scale {
 }
 
 impl Scale {
-    fn y(&self, v: f64) -> f32 {
+    pub fn y(&self, v: f64) -> f32 {
         self.bot
             - ((v - self.lo) / (self.hi - self.lo)) as f32
                 * (self.bot - self.top)
+    }
+
+    /// The value at height `y`.
+    pub fn value(&self, y: f32) -> f64 {
+        self.lo
+            + f64::from((self.bot - y) / (self.bot - self.top))
+                * (self.hi - self.lo)
     }
 }
 
@@ -296,6 +316,9 @@ struct AnalysisUi {
     glitch_msg: Result<String, String>,
     compare_path: String,
     compare_msg: Result<String, String>,
+    /// How far values and edges may be off.
+    tol: String,
+    time_tol: String,
     show_b: bool,
     log_path: String,
     log_msg: Result<String, String>,
@@ -364,6 +387,7 @@ impl App {
             .compare
             .as_ref()
             .map_or_else(String::new, |c| c.path.display().to_string());
+        let (tol, time_tol) = m.tol_text.clone();
         let log_path = m
             .log_path
             .as_ref()
@@ -384,6 +408,8 @@ impl App {
                 glitch_msg: Ok(String::new()),
                 compare_path,
                 compare_msg: Ok(String::new()),
+                tol,
+                time_tol,
                 show_b: m_has_compare,
                 log_path,
                 log_msg: Ok(String::new()),
@@ -393,6 +419,11 @@ impl App {
                 m_has_formula,
                 start.pop.iter().any(|p| p == "calculator"),
             ),
+            spectrum: SpectrumPanel::new(
+                start.pop.iter().any(|p| p == "spectrum"),
+            ),
+            eye: EyePanel::new(start.pop.iter().any(|p| p == "eye")),
+            versus: VersusPanel::new(start.pop.iter().any(|p| p == "xy")),
             live: None,
             help_open: start.help,
             about_open: false,
@@ -402,6 +433,9 @@ impl App {
             export: crate::export::Export::new(file_name),
             drag_zoom: None,
             menu_at: None,
+            menu_hit: None,
+            menu_value: None,
+            tool: Tool::default(),
             drag: None,
             value_chars: HashMap::new(),
             overview: Default::default(),
@@ -436,8 +470,11 @@ impl App {
         m.csv_unit = self.m.csv_unit;
         let problems = m.apply(&s);
         self.m = m;
+        (self.ui.tol, self.ui.time_tol) = self.m.tol_text.clone();
         self.drag = None;
         self.menu_at = None;
+        self.menu_hit = None;
+        self.menu_value = None;
         problems
     }
 
@@ -447,6 +484,17 @@ impl App {
         if let Some(p) = crate::help::pick_waveform(Some(&start)) {
             self.compare_with(&p);
         }
+    }
+
+    /// How far a compared file may be off, in the Analysis panel too.
+    pub fn set_tolerance(
+        &mut self,
+        values: &str,
+        edges: &str,
+    ) -> Result<(), String> {
+        self.m.set_tolerance(values, edges)?;
+        (self.ui.tol, self.ui.time_tol) = self.m.tol_text.clone();
+        Ok(())
     }
 
     /// Mark the differences to another file, in the Analysis panel too.
@@ -533,6 +581,14 @@ impl App {
             Cmd::AnalysisPopped => self.analysis_popped = !self.analysis_popped,
             Cmd::Calculator => self.calc.show = !self.calc.show,
             Cmd::CalculatorPopped => self.calc.popped = !self.calc.popped,
+            Cmd::Spectrum => self.spectrum.show = !self.spectrum.show,
+            Cmd::SpectrumPopped => {
+                self.spectrum.popped = !self.spectrum.popped;
+            }
+            Cmd::Eye => self.eye.show = !self.eye.show,
+            Cmd::EyePopped => self.eye.popped = !self.eye.popped,
+            Cmd::Versus => self.versus.show = !self.versus.show,
+            Cmd::VersusPopped => self.versus.popped = !self.versus.popped,
             Cmd::BLanes => self.ui.show_b = !self.ui.show_b,
             Cmd::Help => self.help_open = true,
             Cmd::About => self.about_open = true,
@@ -558,6 +614,12 @@ impl App {
             Cmd::AnalysisPopped => self.analysis_popped,
             Cmd::Calculator => self.calc.show,
             Cmd::CalculatorPopped => self.calc.popped,
+            Cmd::Spectrum => self.spectrum.show,
+            Cmd::SpectrumPopped => self.spectrum.popped,
+            Cmd::Eye => self.eye.show,
+            Cmd::EyePopped => self.eye.popped,
+            Cmd::Versus => self.versus.show,
+            Cmd::VersusPopped => self.versus.popped,
             Cmd::BLanes => self.ui.show_b,
             _ => self.live.as_ref().is_some_and(|lv| lv.checked(c)),
         }
@@ -586,6 +648,9 @@ impl App {
             Cmd::LogX => false,
             Cmd::AnalysisPopped => self.ui.show,
             Cmd::CalculatorPopped => self.calc.show,
+            Cmd::SpectrumPopped => self.spectrum.show,
+            Cmd::EyePopped => self.eye.show,
+            Cmd::VersusPopped => self.versus.show,
             Cmd::NewWindow => self.m.windows < Model::MAX_WINDOWS,
             Cmd::CloseWindow => self.m.windows > 1,
             Cmd::Merge | Cmd::Split => self.analog_lanes() > 1,
@@ -628,6 +693,7 @@ impl App {
             any_cursor: m.cursor_a.is_some() || m.cursor_b.is_some(),
             start: &start,
             svg: &svg,
+            text: &|o, f| export_data(m, o, f),
         };
         self.export.window(ctx, &subject, each_frame);
     }
@@ -856,6 +922,30 @@ impl App {
                     "Calculator in its own window",
                 ),
             );
+            ui.checkbox(&mut self.spectrum.show, "Spectrum panel");
+            ui.add_enabled(
+                self.spectrum.show,
+                egui::Checkbox::new(
+                    &mut self.spectrum.popped,
+                    "Spectrum in its own window",
+                ),
+            );
+            ui.checkbox(&mut self.eye.show, "Eye diagram panel");
+            ui.add_enabled(
+                self.eye.show,
+                egui::Checkbox::new(
+                    &mut self.eye.popped,
+                    "Eye diagram in its own window",
+                ),
+            );
+            ui.checkbox(&mut self.versus.show, "X-Y plot panel");
+            ui.add_enabled(
+                self.versus.show,
+                egui::Checkbox::new(
+                    &mut self.versus.popped,
+                    "X-Y plot in its own window",
+                ),
+            );
             ui.add_enabled(
                 self.m.compare.is_some(),
                 egui::Checkbox::new(
@@ -1077,6 +1167,42 @@ impl App {
                         }
                         ui.checkbox(&mut self.ui.show_b, "B lanes");
                     });
+                    let mut changed = false;
+                    ui.horizontal(|ui| {
+                        ui.label("Tolerance");
+                        changed |= ui
+                            .add(
+                                egui::TextEdit::singleline(&mut self.ui.tol)
+                                    .hint_text(
+                                        rsvsim_wave::compare::DEFAULT_TOL,
+                                    )
+                                    .desired_width(70.0),
+                            )
+                            .on_hover_text(
+                                "How far analog values may be off: 1% (of \
+                                 the largest value), 10mV, or 10mV,1uA. \
+                                 Digital values must be the same",
+                            )
+                            .changed();
+                        ui.label("time");
+                        changed |= ui
+                            .add(
+                                egui::TextEdit::singleline(
+                                    &mut self.ui.time_tol,
+                                )
+                                .hint_text("0")
+                                .desired_width(60.0),
+                            )
+                            .on_hover_text("How far edges may move, e.g. 50ps")
+                            .changed();
+                    });
+                    if changed {
+                        self.ui.compare_msg = self
+                            .m
+                            .set_tolerance(&self.ui.tol, &self.ui.time_tol)
+                            .map(|()| String::new());
+                    }
+                    let mut go = None;
                     if let Some(c) = &self.m.compare {
                         let n = self.m.difference_count();
                         let lanes =
@@ -1086,6 +1212,25 @@ impl App {
                             plural(n),
                             plural(lanes)
                         ));
+                        for (name, t, by) in self.m.worst().take(6) {
+                            let text = format!(
+                                "{name}: {} off at {}",
+                                rsvsim_wave::xy::si(
+                                    by.abs(),
+                                    self.m.unit(name)
+                                ),
+                                time_text(t)
+                            );
+                            if ui
+                                .link(text)
+                                .on_hover_text(
+                                    "The largest difference: click to go there",
+                                )
+                                .clicked()
+                            {
+                                go = Some(t);
+                            }
+                        }
                         if !c.missing.is_empty() {
                             ui.label(
                                 egui::RichText::new(format!(
@@ -1112,6 +1257,9 @@ impl App {
                                 }
                             }
                         });
+                    }
+                    if let Some(t) = go {
+                        self.jump(t);
                     }
                     msg(ui, &self.ui.compare_msg);
                 });
@@ -1236,6 +1384,11 @@ impl App {
             return;
         };
         let end = self.m.end;
+        let hit = self.menu_hit;
+        let here = self.menu_value.clone();
+        if let Some(text) = meters::context(ui, &mut self.m, hit, here) {
+            self.status = text;
+        }
         ui.label(egui::RichText::new(time_text(t)).color(p().dim));
         if ui.button("Cursor A here").clicked() {
             self.m.cursor_a = Some(t);
@@ -1416,6 +1569,7 @@ impl App {
                 self.m.add_window();
             }
             ui.separator();
+            self.tool.menu(ui, &mut self.m);
             ui.toggle_value(&mut self.ui.show, "Analysis")
                 .on_hover_text("Search, glitches, compare, log markers");
             ui.toggle_value(&mut self.calc.show, "Calculator")
@@ -1423,6 +1577,15 @@ impl App {
                     "Math and measurements on signals: v(a) - v(b), rms, \
                      rise time, frequency",
                 );
+            ui.toggle_value(&mut self.spectrum.show, "Spectrum")
+                .on_hover_text(
+                    "The frequencies in a signal: distortion, noise, \
+                     effective bits",
+                );
+            ui.toggle_value(&mut self.eye.show, "Eye")
+                .on_hover_text("Eye diagram and jitter");
+            ui.toggle_value(&mut self.versus.show, "X-Y")
+                .on_hover_text("Signals over another signal, not over time");
             // the rest of the row, at the right
             if let Some(r) = crate::overview::place(ui)
                 && !self.m.lanes.is_empty()
@@ -1586,6 +1749,12 @@ impl App {
             }
             if i.key_pressed(Key::Z) {
                 self.zoom_to_cursors();
+            }
+            if i.key_pressed(Key::M) && !i.modifiers.any() {
+                self.tool.toggle();
+            }
+            if i.key_pressed(Key::Escape) {
+                self.tool.escape();
             }
             if i.key_pressed(Key::B) {
                 self.zoom_back();
@@ -2178,7 +2347,7 @@ impl App {
                         painter.text(
                             Pos2::new(rect.left() + 6.0, y + h / 2.0),
                             Align2::LEFT_CENTER,
-                            format!("{} {name}", if open { "▾" } else { "▸" }),
+                            format!("{} {name}", if open { "⏷" } else { "⏵" }),
                             FontId::proportional(12.0),
                             p().text,
                         );
@@ -2404,12 +2573,76 @@ impl App {
                     .unwrap_or(t.round() as Zs),
             )
         };
+        // measurements and horizontal cursors, over the rows
+        let axis = meters::Axis {
+            x0: wave_x0,
+            width: wave_w,
+        };
+        let over = ui.painter_at(area);
+        let hits = meters::overlay(&over, &self.m, &drawn[first_drawn..], axis);
+        let hovered = resp
+            .hover_pos()
+            .filter(|h| h.x >= wave_x0 && area.contains(*h));
+        // a horizontal cursor is dragged, not the zoom
+        if resp.drag_started_by(PointerButton::Primary)
+            && !alt
+            && let Some(at) = ui.input(|i| i.pointer.press_origin())
+            && let Some(Hit::Level(k)) = meters::hit(&hits, at)
+        {
+            self.drag_zoom = None;
+            self.tool.drag = Some(k);
+        }
+        if let Some(k) = self.tool.drag {
+            if resp.dragged_by(PointerButton::Primary)
+                && let Some(pos) = resp.interact_pointer_pos()
+            {
+                let rows = &drawn[first_drawn..];
+                meters::drag_level(&mut self.m, rows, k, pos.y);
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+            }
+            if ui.input(|i| !i.pointer.primary_down()) {
+                self.tool.drag = None;
+            }
+        } else if let Some(h) = hovered
+            && let Some(Hit::Level(_)) = meters::hit(&hits, h)
+        {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+        }
+        let mut cannot: Option<String> = None;
+        if self.tool.kind.is_some()
+            && self.drag_zoom.is_none()
+            && self.tool.drag.is_none()
+            && let Some(h) = hovered
+            && let Some(i) = lane_at(&self.m, h)
+        {
+            let t = view.x_to_t(h.x, wave_x0, wave_w).max(0.0) as Zs;
+            let rows = &drawn[first_drawn..];
+            let tol = snap_tol as Zs;
+            cannot = self
+                .tool
+                .preview(&over, &self.m, rows, axis, i, t, tol)
+                .err();
+        }
         if resp.clicked()
             && let Some(pos) = resp.interact_pointer_pos()
         {
             let more = ui.input(|i| i.modifiers.command);
-            if let Some(t) = click(&self.m, pos).filter(|_| !more) {
-                if ui.input(|i| i.modifiers.shift) {
+            let shift = ui.input(|i| i.modifiers.shift);
+            if self.tool.kind.is_some()
+                && !more
+                && !shift
+                && pos.x >= wave_x0
+                && area.contains(pos)
+            {
+                let t = view.x_to_t(pos.x, wave_x0, wave_w).max(0.0) as Zs;
+                if let Some(i) = lane_at(&self.m, pos)
+                    && let Err(e) =
+                        self.tool.click(&mut self.m, i, t, snap_tol as Zs)
+                {
+                    self.status = e;
+                }
+            } else if let Some(t) = click(&self.m, pos).filter(|_| !more) {
+                if shift {
                     self.m.cursor_b = Some(t);
                 } else {
                     self.m.cursor_a = Some(t);
@@ -2424,6 +2657,15 @@ impl App {
         {
             let lane = lane_at(&self.m, pos);
             self.menu_at = click(&self.m, pos).map(|t| (t, lane));
+            self.menu_hit = meters::hit(&hits, pos);
+            self.menu_value = lane.and_then(|i| {
+                let row = drawn[first_drawn..]
+                    .iter()
+                    .find(|r| !r.b && r.rect.contains(pos))?;
+                let k = row.lanes.iter().position(|l| *l == i)?;
+                let v = row.scales.get(k)?.value(pos.y);
+                Some((self.m.lanes[i].name.clone(), v))
+            });
         }
         resp.context_menu(|ui| self.wave_menu(ui));
         // not through `time (us)`
@@ -2488,8 +2730,10 @@ impl App {
                 );
             }
         }
-        if let Some(text) = marker_hover {
+        if let Some(text) = marker_hover.or(cannot) {
             resp.on_hover_text_at_pointer(text);
+        } else if self.tool.kind.is_some() {
+            // the measurement is drawn
         } else if let Some(pos) = resp.hover_pos()
             && pos.x >= wave_x0
         {
@@ -2768,6 +3012,22 @@ impl App {
                     self.calc.measure(&mut self.m, "delay", &[a, b]);
                     ui.close();
                 }
+                if ui.button(format!("X-Y plot: {y} over {x}")).clicked() {
+                    self.versus.open(a, &chosen[1..]);
+                    ui.close();
+                }
+                if ui
+                    .button(format!("Join {} signals to a bus", chosen.len()))
+                    .on_hover_text("The first one selected is the top bit")
+                    .clicked()
+                {
+                    let all: Vec<String> = chosen
+                        .iter()
+                        .map(|n| crate::calculator::operand(n))
+                        .collect();
+                    self.convert(&format!("bus({})", all.join(", ")));
+                    ui.close();
+                }
             });
         }
         ui.menu_button("Measure", |ui| {
@@ -2778,6 +3038,49 @@ impl App {
                 }
             }
         });
+        if ui.button("Spectrum").clicked() {
+            self.spectrum.open(&name);
+            ui.close();
+        }
+        if ui.button("Eye diagram and jitter").clicked() {
+            self.eye.open(&name);
+            ui.close();
+        }
+        if ui.button("X-Y plot over this signal").clicked() {
+            self.versus.open(&name, &[]);
+            ui.close();
+        }
+        let analog =
+            self.m.sigs.get(&name).map(rsvsim_wave::convert::is_analog);
+        if let Some(analog) = analog {
+            let of = crate::calculator::operand(&name);
+            ui.menu_button("Convert", |ui| {
+                let list: &[(&str, String)] = if analog {
+                    &[
+                        ("To 0 and 1", format!("logic({of})")),
+                        ("To a bus of 8 bits", self.quantized(&name, &of)),
+                    ]
+                } else {
+                    &[(
+                        "To an analog signal, 0 to 1 V",
+                        format!("dac({of}, 0, 1)"),
+                    )]
+                };
+                for (label, f) in list {
+                    if ui
+                        .button(*label)
+                        .on_hover_text(format!(
+                            "{f}\nTo change it: right-click the new signal > \
+                             Edit formula"
+                        ))
+                        .clicked()
+                    {
+                        self.convert(f);
+                        ui.close();
+                    }
+                }
+            });
+        }
         if ui.button("Send to Calculator").clicked() {
             let at = Calculator::caret(ui.ctx());
             self.calc.insert_signal(&name, at);
@@ -2789,6 +3092,32 @@ impl App {
             self.calc.edit(&name, &text);
             ui.close();
         }
+    }
+
+    /// Draw a converted signal; the calculator shows what is wrong.
+    fn convert(&mut self, formula: &str) {
+        self.calc.text = formula.to_string();
+        self.calc.plot(&mut self.m, "", formula);
+        self.calc.show |= self.calc.answer().is_err();
+    }
+
+    /// `adc()` over the signal's own range.
+    fn quantized(&self, name: &str, of: &str) -> String {
+        let (lo, hi) = self
+            .m
+            .sigs
+            .get(name)
+            .into_iter()
+            .flat_map(|s| s.changes.iter().filter_map(|(_, v)| v.as_f64()))
+            .filter(|y| y.is_finite())
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), y| {
+                (a.min(y), b.max(y))
+            });
+        let short = |v: f64| {
+            let r: f64 = format!("{v:.3e}").parse().unwrap_or(v);
+            rsvsim_wave::expr::Num::Real(r).to_string()
+        };
+        format!("adc({of}, 8, {}, {})", short(lo), short(hi))
     }
 
     /// Draw a row's lanes; an analog panel returns each lane's scale.
@@ -3190,15 +3519,18 @@ pub(crate) fn thin(pts: Vec<Pos2>) -> Vec<Pos2> {
             j += 1;
         }
         let run = &pts[i..j];
-        let lo = run
-            .iter()
-            .copied()
-            .fold(run[0], |a, p| if p.y < a.y { p } else { a });
-        let hi = run
-            .iter()
-            .copied()
-            .fold(run[0], |a, p| if p.y > a.y { p } else { a });
-        out.extend([run[0], lo, hi, run[run.len() - 1]]);
+        let (mut lo, mut hi) = (0, 0);
+        for (k, p) in run.iter().enumerate() {
+            if p.y < run[lo].y {
+                lo = k;
+            }
+            if p.y > run[hi].y {
+                hi = k;
+            }
+        }
+        // in the order they come: going back would thicken the line
+        let (a, b) = (lo.min(hi), lo.max(hi));
+        out.extend([run[0], run[a], run[b], run[run.len() - 1]]);
         i = j;
     }
     out
@@ -3350,20 +3682,53 @@ fn scope_ui(
     }
 }
 
-/// The framed window's lanes as an SVG plot.
-pub fn export_svg(
-    m: &Model,
-    o: &crate::export::Opts,
-) -> Result<String, String> {
+/// The part of the run to export.
+fn export_times(m: &Model, o: &crate::export::Opts) -> (f64, f64) {
     use crate::export::Range;
-    let (from, to) = match o.range {
+    match o.range {
         Range::View => (m.view.from, m.view.to),
         Range::All => (0.0, m.end as f64),
         Range::Cursors => match (m.cursor_a, m.cursor_b) {
             (Some(a), Some(b)) => (a.min(b) as f64, a.max(b) as f64),
             _ => (m.view.from, m.view.to),
         },
-    };
+    }
+}
+
+/// The framed window's signals as numbers.
+pub fn export_data(
+    m: &Model,
+    o: &crate::export::Opts,
+    format: rsvsim_wave::data::Format,
+) -> Result<String, String> {
+    use rsvsim_wave::data;
+    let mut seen = HashSet::new();
+    let sigs: Vec<Sig> = m
+        .lanes
+        .iter()
+        .filter(|l| l.window == m.active && seen.insert(&l.name))
+        .filter_map(|l| m.sigs.get(&l.name).cloned())
+        .collect();
+    if sigs.is_empty() {
+        return Err("nothing to export: add signals first".into());
+    }
+    let (from, to) = export_times(m, o);
+    let from = from.max(0.0) as Zs;
+    let range = (from, (to.max(0.0) as Zs).min(m.end).max(from));
+    match format {
+        data::Format::Csv => data::csv(&sigs, range, None),
+        data::Format::Pwl => {
+            data::pwl(&sigs, range, o.levels()?).map(|(text, _)| text)
+        }
+    }
+}
+
+/// The framed window's lanes as an SVG plot.
+pub fn export_svg(
+    m: &Model,
+    o: &crate::export::Opts,
+) -> Result<String, String> {
+    let (from, to) = export_times(m, o);
     let marks: Vec<(Zs, String)> = if o.cursors {
         [(m.cursor_a, "A"), (m.cursor_b, "B")]
             .into_iter()
@@ -3489,6 +3854,9 @@ impl Page for App {
                 "debug" => Some("rsvsim-debug-panel"),
                 "analysis" => Some("rsvsim-analysis"),
                 "calculator" => Some("rsvsim-calculator"),
+                "spectrum" => Some("rsvsim-spectrum"),
+                "eye" => Some("rsvsim-eye"),
+                "xy" => Some("rsvsim-xy"),
                 "help" => Some("rsvsim-help"),
                 "settings" => Some("rsvsim-settings"),
                 "export" => Some("rsvsim-export"),
@@ -3570,6 +3938,17 @@ impl Page for App {
                     .show(ctx, |ui| lv.panel(ui, &mut self.m));
             }
         }
+        if self.m.values && !self.no_file() {
+            egui::TopBottomPanel::bottom("values")
+                .resizable(true)
+                .default_height(150.0)
+                .min_height(70.0)
+                .show(ctx, |ui| {
+                    if let Some(text) = meters::table(ui, &mut self.m) {
+                        self.status = text;
+                    }
+                });
+        }
         egui::SidePanel::left("tree")
             .resizable(true)
             .default_width(260.0)
@@ -3642,6 +4021,96 @@ impl Page for App {
                     self.calc.ui(ui, &mut self.m);
                 });
         }
+        if self.spectrum.show && self.spectrum.popped {
+            let mut open = true;
+            crate::window::host(
+                ctx,
+                "rsvsim-spectrum",
+                "Spectrum — rsvsim vision",
+                [820.0, 680.0],
+                &mut open,
+                crate::window::PANEL,
+                |ui| {
+                    self.spectrum.ui(ui, &mut self.m);
+                    if let Some(msg) = self.shot.step(ui.ctx(), "spectrum") {
+                        self.status = msg;
+                    }
+                },
+            );
+            if !open {
+                self.spectrum.popped = false;
+            }
+        }
+        if self.spectrum.show && !self.spectrum.popped {
+            egui::SidePanel::right("spectrum")
+                .resizable(true)
+                .default_width(420.0)
+                .min_width(300.0)
+                .show(ctx, |ui| {
+                    ui.set_min_width(ui.max_rect().width());
+                    self.spectrum.ui(ui, &mut self.m);
+                });
+        }
+        if self.eye.show && self.eye.popped {
+            let mut open = true;
+            crate::window::host(
+                ctx,
+                "rsvsim-eye",
+                "Eye diagram — rsvsim vision",
+                [760.0, 800.0],
+                &mut open,
+                crate::window::PANEL,
+                |ui| {
+                    self.eye.ui(ui, &mut self.m);
+                    if let Some(msg) = self.shot.step(ui.ctx(), "eye") {
+                        self.status = msg;
+                    }
+                },
+            );
+            if !open {
+                self.eye.popped = false;
+            }
+        }
+        if self.eye.show && !self.eye.popped {
+            egui::SidePanel::right("eye")
+                .resizable(true)
+                .default_width(420.0)
+                .min_width(300.0)
+                .show(ctx, |ui| {
+                    ui.set_min_width(ui.max_rect().width());
+                    self.eye.ui(ui, &mut self.m);
+                });
+        }
+        if self.versus.show && self.versus.popped {
+            let mut open = true;
+            crate::window::host(
+                ctx,
+                "rsvsim-xy",
+                "X-Y plot — rsvsim vision",
+                [720.0, 720.0],
+                &mut open,
+                crate::window::PANEL,
+                |ui| {
+                    self.versus.ui(ui, &mut self.m);
+                    if let Some(msg) = self.shot.step(ui.ctx(), "xy") {
+                        self.status = msg;
+                    }
+                },
+            );
+            if !open {
+                self.versus.popped = false;
+            }
+        }
+        if self.versus.show && !self.versus.popped {
+            egui::SidePanel::right("xy")
+                .resizable(true)
+                .default_width(420.0)
+                .min_width(300.0)
+                .show(ctx, |ui| {
+                    ui.set_min_width(ui.max_rect().width());
+                    self.versus.ui(ui, &mut self.m);
+                });
+        }
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(
             ctx,
             |ui| {
@@ -3659,7 +4128,11 @@ impl Page for App {
                 &crate::help::MOUSE,
                 &crate::help::KEYS,
                 &crate::help::LANES,
+                &crate::help::MEASURE,
                 &crate::help::CALCULATOR,
+                &crate::help::SPECTRUM,
+                &crate::help::EYE,
+                &crate::help::VERSUS,
                 &crate::help::ANALYSIS,
                 &crate::help::FILES,
             ]
@@ -3669,7 +4142,11 @@ impl Page for App {
                 &crate::help::KEYS,
                 &crate::help::LANES,
                 &crate::help::FILES,
+                &crate::help::MEASURE,
                 &crate::help::CALCULATOR,
+                &crate::help::SPECTRUM,
+                &crate::help::EYE,
+                &crate::help::VERSUS,
                 &crate::help::ANALYSIS,
                 &crate::help::LIVE,
             ]
@@ -3833,7 +4310,7 @@ mod tests {
             let input = RawInput {
                 screen_rect: Some(Rect::from_min_size(
                     Pos2::ZERO,
-                    Vec2::new(1400.0, 500.0),
+                    Vec2::new(1500.0, 500.0),
                 )),
                 time: Some(n as f64 * 0.5),
                 events,
@@ -4493,6 +4970,10 @@ mod tests {
 
     /// Right-click a lane's name, then click entries of the menu by text.
     fn pick(a: &mut App, lane_y: f32, entries: &[&str]) {
+        pick_at(a, Pos2::new(60.0, lane_y), entries);
+    }
+
+    fn pick_at(a: &mut App, at: Pos2, entries: &[&str]) {
         let ctx = egui::Context::default();
         let mut time = 0.0;
         let mut frame = |a: &mut App, events: Vec<Event>| {
@@ -4518,7 +4999,6 @@ mod tests {
                 modifiers: Modifiers::NONE,
             })
         };
-        let at = Pos2::new(60.0, lane_y);
         frame(a, vec![Event::PointerMoved(at)]);
         for e in click(at, PointerButton::Secondary) {
             frame(a, vec![e]);
@@ -4564,6 +5044,182 @@ mod tests {
         // Plot again changes the lane instead of adding one
         a.calc.plot(&mut a.m, "", "v(b) - v(a)");
         assert_eq!(a.m.lanes.len(), 1);
+    }
+
+    /// Click with the left button at a place of the waves.
+    fn click_at(a: &mut App, x: f32, y: f32) {
+        let at = Pos2::new(x, y);
+        let mut b = drag_from(at, at);
+        b.drain(2..7);
+        drive(a, Modifiers::NONE, b);
+    }
+
+    #[test]
+    fn the_measure_tool_keeps_what_is_clicked() {
+        use rsvsim_wave::meter::Kind;
+        let mut a = app();
+        // the bit goes up at 10, 30, 50 and 70 ns, down between
+        a.m.lanes[0].style = "digital".into();
+        let y = 8.0 + RULER_H + ROW_H / 2.0;
+        a.tool.set(Some(Kind::Period));
+        click_at(&mut a, 500.0, y);
+        assert_eq!(a.m.meters.len(), 1);
+        assert_eq!(a.m.cursor_a, None);
+        let r = a.m.reading(&a.m.meters[0]).unwrap();
+        assert_eq!(r.text, "period 20 ns");
+        // the same place again: still one
+        click_at(&mut a, 500.0, y);
+        assert_eq!(a.m.meters.len(), 1);
+        // Shift + click still sets a cursor, and a drag zooms
+        let mut b = drag_from(Pos2::new(700.0, y), Pos2::new(700.0, y));
+        b.drain(2..7);
+        for e in b.iter_mut().flatten() {
+            if let Event::PointerButton { modifiers, .. } = e {
+                *modifiers = Modifiers::SHIFT;
+            }
+        }
+        drive(&mut a, Modifiers::SHIFT, b);
+        assert!(a.m.cursor_b.is_some());
+        // kept in the session, gone with the signal
+        let s = a.m.session();
+        a.m.meters.clear();
+        assert!(a.m.apply(&s).is_empty());
+        assert_eq!(a.m.meters.len(), 1);
+        a.m.remove(0);
+        assert!(a.m.meters.is_empty());
+    }
+
+    #[test]
+    fn two_clicks_measure_between_signals() {
+        use rsvsim_wave::meter::Kind;
+        let mut a = analog_app(&["v(a)", "v(b)"]);
+        a.tool.set(Some(Kind::Points));
+        click_at(&mut a, 400.0, 100.0);
+        assert!(a.m.meters.is_empty());
+        click_at(&mut a, 700.0, 350.0);
+        let m = a.m.meters[0].clone();
+        assert_eq!(m.signal, "v(a)");
+        assert_eq!(m.other.as_deref(), Some("v(b)"));
+        assert!(a.m.reading(&m).unwrap().text.starts_with("Δt "));
+        assert!(a.m.meas(0).unwrap().contains(".meas tran"));
+        // Esc forgets the first point, then leaves the tool
+        click_at(&mut a, 400.0, 100.0);
+        a.tool.escape();
+        assert!(a.tool.kind.is_some());
+        a.tool.escape();
+        assert!(a.tool.kind.is_none());
+        click_at(&mut a, 400.0, 100.0);
+        assert!(a.m.cursor_a.is_some());
+        // a formula is not in the simulation
+        a.m.add_expr("d", "v(a) * 2").unwrap();
+        a.m.meters[0].signal = "d".into();
+        assert!(a.m.meas(0).is_err());
+    }
+
+    #[test]
+    fn a_horizontal_cursor_is_dragged() {
+        let mut a = analog_app(&["v(a)"]);
+        a.m.levels.push(crate::model::LevelLine {
+            signal: "v(a)".into(),
+            value: 0.5,
+        });
+        let full = a.m.view;
+        // one panel, 8..454: 0.5 V of 0..1 V is in the middle
+        let from = Pos2::new(500.0, 231.0);
+        drive(
+            &mut a,
+            Modifiers::NONE,
+            drag_from(from, Pos2::new(650.0, 131.0)),
+        );
+        let v = a.m.levels[0].value;
+        assert!(v > 0.65 && v < 0.8, "{v}");
+        assert_eq!(a.m.view, full);
+        assert_eq!(a.m.cursor_a, None);
+    }
+
+    #[test]
+    fn the_right_click_menu_keeps_and_removes() {
+        let mut a = analog_app(&["v(a)"]);
+        // the panel is 8..854 in this taller window
+        let at = Pos2::new(600.0, 431.0);
+        pick_at(&mut a, at, &["Horizontal cursor here"]);
+        assert_eq!(a.m.levels.len(), 1);
+        let v = a.m.levels[0].value;
+        assert!((v - 0.5).abs() < 0.05, "{v}");
+        pick_at(&mut a, at, &["Remove the horizontal cursor"]);
+        assert!(a.m.levels.is_empty());
+        a.m.meters.push(rsvsim_wave::meter::Meter {
+            kind: rsvsim_wave::meter::Kind::Points,
+            signal: "v(a)".into(),
+            at: 20.0 * NS as f64,
+            to: Some(60.0 * NS as f64),
+            other: None,
+        });
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                Pos2::ZERO,
+                Vec2::new(1000.0, 900.0),
+            )),
+            ..Default::default()
+        };
+        let out = egui::Context::default().run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| a.waves(ui));
+        });
+        let at = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with("Δt ") => {
+                    Some(t.pos + t.galley.size() / 2.0)
+                }
+                _ => None,
+            })
+            .expect("the label");
+        pick_at(&mut a, at, &["Copy as ngspice .meas"]);
+        assert!(
+            a.status().starts_with("copied: .meas tran"),
+            "{}",
+            a.status()
+        );
+        pick_at(&mut a, at, &["Remove the measurement"]);
+        assert!(a.m.meters.is_empty());
+    }
+
+    #[test]
+    fn the_table_shows_values() {
+        use crate::model::Range;
+        let mut a = analog_app(&["v(a)", "bit"]);
+        a.m.cursor_a = Some(0);
+        a.m.cursor_b = Some(10 * NS);
+        a.m.range = Range::Cursors;
+        let (from, to) = a.m.stats_range();
+        let row = a.m.values_row(0, from, to);
+        assert_eq!(
+            row,
+            [
+                "0 V", "1 V", "1 V", "100 MV/s", "0 V", "1 V", "1 V", "500 mV",
+                "577.4 mV"
+            ]
+        );
+        assert_eq!(a.m.values_row(1, from, to)[1], "1");
+        // drawn, with a measurement and without signals
+        a.m.values = true;
+        a.m.meters.push(rsvsim_wave::meter::Meter {
+            kind: rsvsim_wave::meter::Kind::Edge,
+            signal: "v(a)".into(),
+            at: f64::NAN,
+            to: None,
+            other: None,
+        });
+        let ctx = egui::Context::default();
+        for _ in 0..2 {
+            let _ = ctx.run(RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    meters::table(ui, &mut a.m);
+                });
+            });
+            a.m.lanes.clear();
+        }
     }
 
     #[test]

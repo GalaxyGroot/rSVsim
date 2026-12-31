@@ -243,7 +243,10 @@ impl Wave {
     /// middle (less than 10 % of the height) is one edge.
     fn edges(&self) -> Result<Vec<Edge>, String> {
         let (lo, hi) = self.levels()?;
-        let (mid, h) = ((lo + hi) / 2.0, (hi - lo) * 0.1);
+        self.edges_through((lo + hi) / 2.0, (hi - lo) * 0.1)
+    }
+
+    fn edges_through(&self, mid: f64, h: f64) -> Result<Vec<Edge>, String> {
         let (mut state, mut at) = (None, 0.0);
         let mut out = Vec::new();
         let mut y = self.segs[0].y0;
@@ -272,6 +275,60 @@ impl Wave {
             y = s.y1;
         }
         Ok(out)
+    }
+
+    /// The edges through `level` (none: the middle) in seconds from the
+    /// start of the range, whether they rise, and the level.
+    pub(crate) fn edges_at(
+        &self,
+        level: Option<f64>,
+    ) -> Result<(Vec<(f64, bool)>, f64), String> {
+        let (lo, hi) = self.levels()?;
+        let level = level.unwrap_or((lo + hi) / 2.0);
+        let edges = self.edges_through(level, (hi - lo) * 0.1)?;
+        Ok((edges.iter().map(|e| (e.t, e.rising)).collect(), level))
+    }
+
+    /// The value `t` seconds after the start of the range.
+    pub(crate) fn at(&self, t: f64) -> Option<f64> {
+        let k = self.segs.partition_point(|s| s.t0 <= t).checked_sub(1)?;
+        let s = self.segs[k];
+        (t <= s.t1).then(|| s.y0 + (s.y1 - s.y0) * (t - s.t0) / (s.t1 - s.t0))
+    }
+
+    /// The shape from `a` to `b`; none where a value is unknown.
+    pub(crate) fn piece(&self, a: f64, b: f64) -> Option<Vec<(f64, f64)>> {
+        let mut out = vec![(a, self.at(a)?)];
+        let first = self.segs.partition_point(|s| s.t0 <= a) - 1;
+        let mut end = self.segs[first].t1;
+        for s in &self.segs[first..] {
+            if s.t0 >= b {
+                break;
+            }
+            if s.t0 > end {
+                return None;
+            }
+            if s.t0 > a && out.last() != Some(&(s.t0, s.y0)) {
+                out.push((s.t0, s.y0));
+            }
+            if s.t1 < b {
+                out.push((s.t1, s.y1));
+            }
+            end = s.t1;
+        }
+        out.push((b, self.at(b)?));
+        Some(out)
+    }
+
+    /// How long the range is that has values.
+    pub(crate) fn end(&self) -> f64 {
+        self.segs.last().map_or(0.0, |s| s.t1)
+    }
+
+    /// The edges as absolute times, and whether they rise.
+    pub(crate) fn edge_times(&self) -> Result<Vec<(Zs, bool)>, String> {
+        let at = |t: f64| self.from + zs(t).unwrap_or(0);
+        Ok(self.edges()?.iter().map(|e| (at(e.t), e.rising)).collect())
     }
 
     fn rising(&self) -> Result<Vec<f64>, String> {

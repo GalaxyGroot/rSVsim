@@ -319,32 +319,88 @@ pub fn window_defs() -> Vec<ToolDef> {
         ),
         ToolDef::new(
             "calculate",
-            "The calculator: math and measurements on signals (time plots), \
-             e.g. rms(v(out)), freq(clk), v(a) - v(b). Not for DC/AC plots. \
-             `rsvsim calc --functions` (run_command) lists the functions.",
+            "The calculator: math and measurements on signals. Time plots: \
+             rms(v(out)), freq(clk), v(a) - v(b). AC: bw(v(out)), \
+             pm(v(out)/v(in)), gm(...), ugf(...). DC: trip(v(out)), \
+             swing(v(out)), cross(v(out), 0.9). `rsvsim calc --functions` (run_command) lists the functions.",
             json!({
                 "formula": { "type": "string", "description": "The formula; ans is the last result" },
                 "between_cursors": { "type": "boolean", "description": "Measure between the cursors, not the whole run" },
-                "plot_as": { "type": "string", "description": "Also draw it, as a signal of this name" },
+                "plot_as": { "type": "string", "description": "Also draw it, as a signal of this name (DC/AC: under its formula)" },
             }),
             &["formula"],
         ),
         ToolDef::new(
+            "spectrum",
+            "The spectrum of a signal over time, shown in the window: tone, \
+             harmonics, THD, SNR, SNDR, SFDR and ENOB.",
+            json!({
+                "signal": { "type": "string", "description": "The signal" },
+                "freq": { "type": "string", "description": "The frequency of the tone, e.g. 1k or 2.5meg; only whole periods are used then (default: the largest line)" },
+                "clock": { "type": "string", "description": "For the data of a converter: sample at the rising edges of this signal" },
+                "window": { "type": "string", "description": "rect, hann, hamming, blackman, harris or flattop (default: chosen)" },
+                "band": { "type": "string", "description": "Only this part counts, e.g. 20,20k" },
+                "between_cursors": { "type": "boolean", "description": "Only the time between the cursors: leave out the start, before the circuit has settled" },
+            }),
+            &["signal"],
+        ),
+        ToolDef::new(
+            "eye",
+            "The eye diagram of a data signal, shown in the window: height, \
+             width, Q factor, and the jitter of the edges; for a clock its \
+             period and cycle-to-cycle jitter.",
+            json!({
+                "signal": { "type": "string", "description": "The signal; for a differential pair calculate its difference with plot_as first" },
+                "rate": { "type": "string", "description": "Bits per second (10G), or the time of one bit (100ps); default: found from the edges" },
+                "clock": { "type": "string", "description": "Cut the bits at the rising edges of this signal" },
+                "level": { "type": "string", "description": "The value that decides 0 or 1 (default: the middle)" },
+                "between_cursors": { "type": "boolean", "description": "Only the time between the cursors" },
+            }),
+            &["signal"],
+        ),
+        ToolDef::new(
+            "xy_plot",
+            "Draw signals over another signal instead of time, shown in the \
+             window; returns the ranges.",
+            json!({
+                "x": { "type": "string", "description": "The signal on the x axis" },
+                "y": { "type": "array", "items": { "type": "string" }, "description": "The signals drawn over it" },
+                "between_cursors": { "type": "boolean", "description": "Only the time between the cursors" },
+            }),
+            &["x", "y"],
+        ),
+        ToolDef::new(
+            "define_function",
+            "Define a function for formulas until the window closes, e.g. \
+             vov(g, s) = v(g) - v(s) - 0.45. To keep it: rsvsim calc --define.",
+            json!({
+                "definition": { "type": "string", "description": "name(a, b) = formula" },
+            }),
+            &["definition"],
+        ),
+        ToolDef::new(
             "compare_file",
             "Compare the file in front with another one: differences are \
-             marked in red.",
-            json!({ "file": { "type": "string", "description": "The other file" } }),
+             marked in red, and the largest one of each analog signal is \
+             returned.",
+            json!({
+                "file": { "type": "string", "description": "The other file" },
+                "tolerance": { "type": "string", "description": "How far analog values may be off: 1% (of the largest value), 10mV, or 10mV,1uA (default 0.1%)" },
+                "time_tolerance": { "type": "string", "description": "How far edges may move, e.g. 50ps (default 0)" },
+            }),
             &["file"],
         ),
         ToolDef::new(
             "export_waves",
             "Write the framed window's plot to a file; the ending chooses \
-             the format: .pdf, .svg, .eps, .ps or .png.",
+             the format: .pdf, .svg, .eps, .ps or .png for a picture, .csv \
+             for the numbers, .pwl for ngspice sources that play them back.",
             json!({
                 "file": { "type": "string", "description": "The file to write" },
                 "all": { "type": "boolean", "description": "The whole run, not only the visible range" },
                 "title": { "type": "string", "description": "A title above the plot" },
                 "width": { "type": "integer", "minimum": 200, "maximum": 8000, "description": "In pixels (default 1200)" },
+                "high": { "type": "string", "description": ".pwl: the voltage of a digital 1 (default 1)" },
                 "overwrite": { "type": "boolean", "description": "Replace a file that exists" },
             }),
             &["file"],

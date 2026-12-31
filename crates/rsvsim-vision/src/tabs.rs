@@ -75,7 +75,7 @@ impl View {
     /// Windows, signals, zoom and cursors, to put back later.
     fn state(&self) -> State {
         match self {
-            View::Time(a) => State::Time(a.state()),
+            View::Time(a) => State::Time(Box::new(a.state())),
             View::Sweep(a) => State::Sweep(a.layout()),
         }
     }
@@ -84,7 +84,7 @@ impl View {
 /// How a tab looked.
 #[derive(Clone)]
 enum State {
-    Time(Session),
+    Time(Box<Session>),
     Sweep(Layout),
 }
 
@@ -899,7 +899,7 @@ impl Shell {
                 m.csv_unit = self.csv_unit;
                 let sp = session_of(&data, first);
                 let session = match was {
-                    Some(State::Time(s)) => Some(Ok(s)),
+                    Some(State::Time(s)) => Some(Ok(*s)),
                     _ if sp.is_file() => Some(Model::load_session(&sp)),
                     _ => None,
                 };

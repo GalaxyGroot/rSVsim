@@ -10,7 +10,12 @@ use std::{
 };
 
 use rsvsim_toolchain::os;
-use rsvsim_wave::vector::Sheet;
+use rsvsim_wave::{
+    compare::{self, Tolerance},
+    data,
+    spice_meas::{Kind, Netlist},
+    vector::Sheet,
+};
 use serde_json::json;
 
 use crate::{
@@ -178,6 +183,15 @@ fn shown(v: Option<&wavedata::Val>) -> String {
     v.map_or_else(|| "(no value yet)".into(), |v| v.show())
 }
 
+/// Like [`shown`], with a real number rounded to six digits; `name` tells
+/// its unit.
+fn shown_short(name: &str, v: Option<&wavedata::Val>) -> String {
+    match v {
+        Some(wavedata::Val::Real(r)) => si6(*r, plot::unit_of(name)),
+        v => shown(v),
+    }
+}
+
 /// Femtoseconds, for `--json` (sub-fs parts are dropped).
 fn fs(t: Zs) -> u64 {
     u64::try_from(t / 1_000_000).unwrap_or(u64::MAX)
@@ -329,8 +343,44 @@ pub struct DiffOpts<'a> {
     pub ignore: &'a [String],
     pub show: usize,
     pub open: bool,
+    pub tol: &'a str,
+    pub time_tol: Option<&'a str>,
     pub window: &'a Window,
 }
+
+/// A signal that differs: the first time, both values there, and where an
+/// analog one is furthest off.
+struct Differs<'a> {
+    name: &'a str,
+    first: wavedata::Difference,
+    worst: Option<(Zs, f64)>,
+}
+
+/// A time as text; one that was worked out has no round number of zs.
+fn about(t: Zs) -> String {
+    let text = format_time(t);
+    if text.len() > 12 {
+        si6(wavedata::measure::seconds(t), "s")
+    } else {
+        text
+    }
+}
+
+fn si6(v: f64, unit: &str) -> String {
+    wavedata::xy::si6(v, unit)
+}
+
+/// The value of a signal at `t`, between samples too.
+fn value_at(s: &Sig, t: Zs) -> Option<wavedata::Val> {
+    if s.linear {
+        plot::value_at(s, t).map(wavedata::Val::Real)
+    } else {
+        s.at(t).cloned()
+    }
+}
+
+/// A CSV file whose time column names no unit counts in ns.
+const CSV_UNIT: Zs = 1_000_000_000_000;
 
 /// `OLD=NEW` pairs from `--map`.
 fn parse_maps(maps: &[String]) -> Result<Vec<(String, String)>, String> {
@@ -361,16 +411,24 @@ pub fn diff(g: Global, o: DiffOpts) -> CmdResult {
         .map_err(|e| format!("can't read the current folder: {e}"))?;
     let (pa, pb) = (trace_path(&cwd, Some(o.a))?, trace_path(&cwd, Some(o.b))?);
     let maps = parse_maps(o.map)?;
-    let (mut ta, mut tb) = (Trace::open(&pa)?, Trace::open(&pb)?);
+    let open = |p: &Path| wavedata::Source::open(p, CSV_UNIT);
+    let (mut ta, mut tb) = (open(&pa)?, open(&pb)?);
     // Windows are read in A's units; both traces are compared in zs.
-    let (from, to) = window(o.window, ta.unit, ta.end().max(tb.end()))?;
+    let unit = ta.unit(CSV_UNIT);
+    let time = o.time_tol.map(|t| parse_time(t, unit)).transpose()?;
+    let tol = Tolerance::parse(o.tol, time.unwrap_or(0))
+        .map_err(|e| format!("--tol: {e}"))?;
+    let exact = o.tol.trim().is_empty() && tol.time == 0;
+    let ends = (ta.end(), tb.end());
+    let (from, to) = window(o.window, unit, ends.0.max(ends.1))?;
 
     let kept = |n: &str| !o.ignore.iter().any(|i| n.contains(i.as_str()));
+    let (names_a, names_b) = (ta.names(), tb.names());
     let b_names: std::collections::HashSet<String> =
-        tb.names().filter(|n| kept(n)).map(str::to_string).collect();
+        names_b.iter().filter(|n| kept(n)).cloned().collect();
     let mut pairs: Vec<(String, String)> = Vec::new();
     let mut only_a: Vec<String> = Vec::new();
-    for n in ta.names().filter(|n| kept(n)) {
+    for n in names_a.iter().filter(|n| kept(n)) {
         let m = map_name(n, &maps);
         if b_names.contains(&m) {
             pairs.push((n.to_string(), m));
@@ -390,8 +448,8 @@ pub fn diff(g: Global, o: DiffOpts) -> CmdResult {
         return Err(format!(
             "the traces have no signal names in common; map them with --map OLD=NEW \
              (A has e.g. {}, B has e.g. {})",
-            ta.names().next().unwrap_or("-"),
-            tb.names().next().unwrap_or("-")
+            names_a.first().map_or("-", String::as_str),
+            names_b.first().map_or("-", String::as_str)
         ));
     }
 
@@ -401,18 +459,51 @@ pub fn diff(g: Global, o: DiffOpts) -> CmdResult {
         .into_iter()
         .map(|s| (s.name.clone(), s))
         .collect();
-    let mut diffs: Vec<(&str, wavedata::Difference)> = Vec::new();
+    let mut diffs: Vec<Differs> = Vec::new();
+    let mut analog = false;
     for (a, (_, bname)) in sa.iter().zip(&pairs) {
-        if let Some(b) = sb.get(bname)
-            && let Some(d) = wavedata::first_difference(a, b, from, to)
-        {
-            diffs.push((a.name.as_str(), d));
+        let Some(b) = sb.get(bname) else { continue };
+        if !a.linear && !b.linear && exact {
+            // bit for bit, widths too
+            if let Some(first) = wavedata::first_difference(a, b, from, to) {
+                diffs.push(Differs {
+                    name: &a.name,
+                    first,
+                    worst: None,
+                });
+            }
+            continue;
+        }
+        let real = a.linear || b.linear;
+        analog |= real;
+        // continuous signals end with the shorter file
+        let to = if real { to.min(ends.0.min(ends.1)) } else { to };
+        if to < from {
+            continue;
+        }
+        let ranges = compare::differences(a, b, (from, to), &tol);
+        if let Some((t, _)) = ranges.first() {
+            diffs.push(Differs {
+                name: &a.name,
+                first: (*t, value_at(a, *t), value_at(b, *t)),
+                worst: compare::largest(a, b, &ranges).filter(|_| real),
+            });
         }
     }
-    diffs.sort_by(|x, y| x.1.0.cmp(&y.1.0).then(x.0.cmp(y.0)));
-    let first = diffs.first().map(|d| d.1.0);
-    let at_first: Vec<&(&str, wavedata::Difference)> =
-        diffs.iter().filter(|d| Some(d.1.0) == first).collect();
+    diffs.sort_by(|x, y| x.first.0.cmp(&y.first.0).then(x.name.cmp(y.name)));
+    let first = diffs.first().map(|d| d.first.0);
+    let (at_first, later): (Vec<&Differs>, Vec<&Differs>) =
+        diffs.iter().partition(|d| Some(d.first.0) == first);
+    // what was not looked at must not read as "same"
+    let short = ends.0.min(ends.1);
+    let cut = analog
+        && to > short + tol.time
+        && (to - short) as f64 > 1e-6 * to as f64;
+    let limit = if o.tol.trim().is_empty() {
+        compare::DEFAULT_TOL
+    } else {
+        o.tol.trim()
+    };
 
     let viewer = if o.open && first.is_some() {
         let config = load_config()?;
@@ -432,17 +523,29 @@ pub fn diff(g: Global, o: DiffOpts) -> CmdResult {
     };
 
     if g.json {
-        let row = |(n, (t, va, vb)): &&(&str, wavedata::Difference)| json!({ "signal": n, "time": format_time(*t), "time_fs": fs(*t), "a": val_json(va.as_ref()), "b": val_json(vb.as_ref()) });
+        let row = |d: &&Differs| {
+            let (t, va, vb) = &d.first;
+            let mut v = json!({
+                "signal": d.name, "time": about(*t), "time_fs": fs(*t),
+                "a": val_json(va.as_ref()), "b": val_json(vb.as_ref()),
+            });
+            if let Some((t, by)) = d.worst {
+                v["largest"] = json!({ "difference": by, "time": about(t), "time_fs": fs(t) });
+            }
+            v
+        };
         print_json(&json!({
             "ok": true,
             "a": pa, "b": pb,
             "same": first.is_none(),
-            "first_time": first.map(format_time),
+            "first_time": first.map(about),
             "first_time_fs": first.map(fs),
             "compared": pairs.len(),
             "differing": diffs.len(),
             "at_first": at_first.iter().map(row).collect::<Vec<_>>(),
-            "later": diffs.iter().filter(|d| Some(d.1.0) != first).take(o.show).collect::<Vec<_>>().iter().map(row).collect::<Vec<_>>(),
+            "later": later.iter().take(o.show).map(row).collect::<Vec<_>>(),
+            "tolerance": analog.then_some(limit),
+            "compared_to": cut.then(|| about(short)),
             "only_in_a": only_a, "only_in_b": only_b,
             "viewer": viewer,
         }));
@@ -453,30 +556,49 @@ pub fn diff(g: Global, o: DiffOpts) -> CmdResult {
         );
         match first {
             None => println!(
-                "same: {} signals agree between {} and {}",
+                "same: {} signal{} agree{} between {} and {}{}",
                 pairs.len(),
-                format_time(from),
-                format_time(to)
+                if pairs.len() == 1 { "" } else { "s" },
+                if pairs.len() == 1 { "s" } else { "" },
+                about(from),
+                about(if cut { short } else { to }),
+                if analog {
+                    format!(" (analog values within {limit})")
+                } else {
+                    String::new()
+                }
             ),
             Some(t) => {
                 println!(
                     "first difference at {} ({} of {} signals differ somewhere)",
-                    format_time(t),
+                    about(t),
                     diffs.len(),
                     pairs.len()
                 );
                 let w = at_first
                     .iter()
                     .take(o.show)
-                    .map(|d| d.0.len())
+                    .map(|d| d.name.len())
                     .max()
                     .unwrap_or(0);
                 println!("  {:w$}  {na}  |  {nb}", "");
-                for (n, (_, va, vb)) in at_first.iter().take(o.show) {
+                let worst = |d: &Differs| {
+                    d.worst.map_or_else(String::new, |(t, by)| {
+                        let unit = plot::unit_of(d.name);
+                        format!(
+                            "   (at most {} off, at {})",
+                            si6(by.abs(), unit),
+                            about(t)
+                        )
+                    })
+                };
+                for d in at_first.iter().take(o.show) {
                     println!(
-                        "  {n:w$}  {}  |  {}",
-                        shown(va.as_ref()),
-                        shown(vb.as_ref())
+                        "  {:w$}  {}  |  {}{}",
+                        d.name,
+                        shown_short(d.name, d.first.1.as_ref()),
+                        shown_short(d.name, d.first.2.as_ref()),
+                        worst(d)
                     );
                 }
                 if at_first.len() > o.show {
@@ -485,16 +607,16 @@ pub fn diff(g: Global, o: DiffOpts) -> CmdResult {
                         at_first.len() - o.show
                     );
                 }
-                let later: Vec<_> =
-                    diffs.iter().filter(|d| Some(d.1.0) != first).collect();
                 if !later.is_empty() && o.show > 0 {
                     println!("later first differences:");
-                    for (n, (t, va, vb)) in later.iter().take(o.show) {
+                    for d in later.iter().take(o.show) {
                         println!(
-                            "  {:>12}  {n}: {}  |  {}",
-                            format_time(*t),
-                            shown(va.as_ref()),
-                            shown(vb.as_ref())
+                            "  {:>12}  {}: {}  |  {}{}",
+                            about(d.first.0),
+                            d.name,
+                            shown_short(d.name, d.first.1.as_ref()),
+                            shown_short(d.name, d.first.2.as_ref()),
+                            worst(d)
                         );
                     }
                     if later.len() > o.show {
@@ -506,6 +628,13 @@ pub fn diff(g: Global, o: DiffOpts) -> CmdResult {
                 }
             }
         }
+        if cut {
+            println!(
+                "{} ends at {}: the analog signals after that were not compared",
+                if ends.0 < ends.1 { &na } else { &nb },
+                about(short)
+            );
+        }
         for (label, list) in [(&na, &only_a), (&nb, &only_b)] {
             if !list.is_empty() {
                 println!(
@@ -516,11 +645,7 @@ pub fn diff(g: Global, o: DiffOpts) -> CmdResult {
             }
         }
         if let (Some(v), Some(t)) = (&viewer, first) {
-            eprintln!(
-                "opened {nb} in {}; go to {}",
-                v.display(),
-                format_time(t)
-            );
+            eprintln!("opened {nb} in {}; go to {}", v.display(), about(t));
         }
     }
     Ok(if first.is_none() {
@@ -539,6 +664,8 @@ pub struct PlotOpts<'a> {
     pub time_unit: &'a str,
     pub analysis: Option<&'a str>,
     pub exprs: &'a [String],
+    /// The signal on the x axis instead of time.
+    pub versus: Option<&'a str>,
     pub open: bool,
     pub window: &'a Window,
 }
@@ -571,6 +698,8 @@ pub struct VisionOpts<'a> {
     pub screenshot: Option<&'a Path>,
     pub exprs: &'a [String],
     pub compare: Option<&'a Path>,
+    pub tol: &'a str,
+    pub time_tol: &'a str,
     pub log: Option<&'a Path>,
     pub analysis: Option<&'a str>,
     /// The port of the window's MCP server, 0: any.
@@ -613,6 +742,11 @@ pub fn vision(g: Global, o: VisionOpts) -> CmdResult {
     // relative to where rsvsim was started, like FILE
     if let Some(c) = o.compare {
         cmd.arg("--compare").arg(cwd.join(c));
+    }
+    for (option, value) in [("--tol", o.tol), ("--time-tol", o.time_tol)] {
+        if !value.is_empty() {
+            cmd.arg(option).arg(value);
+        }
     }
     if let Some(l) = o.log {
         cmd.arg("--log").arg(cwd.join(l));
@@ -692,7 +826,52 @@ fn plot_xy(
     raw: &wavedata::raw::RawPlot,
 ) -> CmdResult {
     use wavedata::xy;
-    let p = xy::XyPlot::from_raw(raw);
+    let mut p = xy::XyPlot::from_raw(raw);
+    if let Some(x) = o.versus {
+        p = p.versus(x)?;
+    }
+    draw_xy(g, o, cwd, path, &p)
+}
+
+/// Signals over another signal, while time runs.
+fn plot_versus(
+    g: Global,
+    o: &PlotOpts,
+    cwd: &Path,
+    path: &Path,
+    source: &mut wavedata::Source,
+    (x, csv_unit): (&str, Zs),
+) -> CmdResult {
+    let (ys, _) = pick_signals(source, path, o.signals, o.exprs)?;
+    let xs = pick_signals(source, path, &[x.to_string()], o.exprs)?.0;
+    let [x] = xs.as_slice() else {
+        return Err("--vs needs one signal".into());
+    };
+    let unit = source.unit(csv_unit);
+    let range = window(o.window, unit, source.end())?;
+    let file = path
+        .file_name()
+        .map_or_else(String::new, |f| f.to_string_lossy().into_owned());
+    let p = wavedata::convert::versus_plot(file, x, &ys, range)?;
+    // the range was one of time
+    let all = Window::default();
+    let names: Vec<String> = p.names().to_vec();
+    let o = PlotOpts {
+        signals: &names,
+        window: &all,
+        ..*o
+    };
+    draw_xy(g, &o, cwd, path, &p)
+}
+
+fn draw_xy(
+    g: Global,
+    o: &PlotOpts,
+    cwd: &Path,
+    path: &Path,
+    p: &wavedata::xy::XyPlot,
+) -> CmdResult {
+    use wavedata::xy;
     let series = o
         .signals
         .iter()
@@ -720,8 +899,8 @@ fn plot_xy(
     let (out, ext) = write_plot(
         cwd,
         o.output,
-        || xy::svg(&p, &series, &opts),
-        || xy::html(&p, &series, &opts),
+        || xy::svg(p, &series, &opts),
+        || xy::html(p, &series, &opts),
     )?;
     if o.open {
         open_with_system(&out)?;
@@ -758,44 +937,42 @@ fn plot_xy(
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn plot(g: Global, o: PlotOpts) -> CmdResult {
-    let cwd = std::env::current_dir()
-        .map_err(|e| format!("can't read the current folder: {e}"))?;
-    let path = trace_path(&cwd, o.file)?;
-    let csv_unit = wavedata::csv::unit_zs(o.time_unit).ok_or_else(|| {
-        format!("--time-unit {}: use s, ms, us, ns, ps or fs", o.time_unit)
-    })?;
+/// The DC or AC analysis of a raw file, if that is what is wanted; none for
+/// a transient analysis and for other files.
+fn sweep_of(
+    path: &Path,
+    analysis: Option<&str>,
+) -> Result<Option<wavedata::raw::RawPlot>, String> {
     let is_raw = path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("raw"));
-    if is_raw {
-        let bytes = fs::read(&path)
-            .map_err(|e| format!("can't read {}: {e}", path.display()))?;
-        let plots = wavedata::raw::parse(&bytes)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        let chosen = match o.analysis {
-            Some(a) => Some(wavedata::xy::pick(&plots, Some(a))?),
-            None if plots.iter().any(|p| p.is_transient()) => None,
-            None => Some(wavedata::xy::pick(&plots, None)?),
-        };
-        if let Some(p) = chosen
-            && !p.is_transient()
-        {
-            if !o.exprs.is_empty() {
-                return Err(
-                    "--expr works on time-domain data (traces, CSV, transient analyses); \
-                     for AC use views like vdb(out) or v(out):phase"
-                        .into(),
-                );
-            }
-            return plot_xy(g, &o, &cwd, &path, p);
-        }
+    if !is_raw {
+        return Ok(None);
     }
-    let mut source = wavedata::Source::open(&path, csv_unit)?;
+    let bytes = fs::read(path)
+        .map_err(|e| format!("can't read {}: {e}", path.display()))?;
+    let plots = wavedata::raw::parse(&bytes)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if analysis.is_none() && plots.iter().any(|p| p.is_transient()) {
+        return Ok(None);
+    }
+    let p = wavedata::xy::pick(&plots, analysis)?;
+    Ok((!p.is_transient()).then(|| p.clone()))
+}
+
+/// The signals asked for with their styles, `--expr` ones too.
+type Picked = (Vec<Sig>, Vec<(String, plot::Style)>);
+
+fn pick_signals(
+    source: &mut wavedata::Source,
+    path: &Path,
+    signals: &[String],
+    exprs: &[String],
+) -> Result<Picked, String> {
     let mut names = source.names();
     // derived signals: computed here, then plotted by name like the others
     let mut derived: Vec<Sig> = Vec::new();
-    for spec in o.exprs {
+    for spec in exprs {
         let (name, text) = wavedata::expr::parse_named(spec)?;
         if wavedata::resolve_name(names.iter().map(String::as_str), &name)
             .is_ok()
@@ -823,7 +1000,7 @@ pub fn plot(g: Global, o: PlotOpts) -> CmdResult {
         derived.push(sig);
     }
     let specs =
-        plot::resolve_specs(&names, o.signals).map_err(|e| match source {
+        plot::resolve_specs(&names, signals).map_err(|e| match source {
             // `wave query --list` reads only traces: name the columns here
             wavedata::Source::Samples { .. } => format!(
                 "{e}; {} has: {}",
@@ -855,6 +1032,101 @@ pub fn plot(g: Global, o: PlotOpts) -> CmdResult {
                 .cloned()
         })
         .collect();
+    Ok((sigs, specs))
+}
+
+/// What `wave spectrum` and `wave eye` read.
+pub struct Wanted<'a> {
+    pub signals: &'a [String],
+    pub file: Option<&'a str>,
+    pub clock: Option<&'a str>,
+    pub output: Option<&'a Path>,
+    pub exprs: &'a [String],
+    pub time_unit: &'a str,
+    pub range: &'a Window,
+}
+
+pub struct Loaded {
+    pub cwd: PathBuf,
+    pub path: PathBuf,
+    pub sigs: Vec<Sig>,
+    pub clock: Option<Sig>,
+    pub range: (Zs, Zs),
+}
+
+pub fn load(o: &Wanted) -> Result<Loaded, String> {
+    let cwd = std::env::current_dir()
+        .map_err(|e| format!("can't read the current folder: {e}"))?;
+    let path = trace_path(&cwd, o.file)?;
+    let csv_unit = wavedata::csv::unit_zs(o.time_unit).ok_or_else(|| {
+        format!("--time-unit {}: use s, ms, us, ns, ps or fs", o.time_unit)
+    })?;
+    if let Some(p) = o.output
+        && let Ok(out) = fs::canonicalize(cwd.join(p))
+        && fs::canonicalize(&path).is_ok_and(|p| p == out)
+    {
+        return Err("the output is the file it reads".into());
+    }
+    let mut source = wavedata::Source::open(&path, csv_unit)?;
+    let (sigs, _) = pick_signals(&mut source, &path, o.signals, o.exprs)?;
+    let clock = match o.clock {
+        Some(c) => {
+            let name = [c.to_string()];
+            pick_signals(&mut source, &path, &name, o.exprs)?.0.pop()
+        }
+        None => None,
+    };
+    let range = window(o.range, source.unit(csv_unit), source.end())?;
+    Ok(Loaded {
+        cwd,
+        path,
+        sigs,
+        clock,
+        range,
+    })
+}
+
+/// Write an output file, and the folders it is in.
+pub fn write_bytes(
+    cwd: &Path,
+    output: &Path,
+    bytes: &[u8],
+) -> Result<PathBuf, String> {
+    let out = cwd.join(output);
+    if let Some(d) = out.parent() {
+        fs::create_dir_all(d)
+            .map_err(|e| format!("can't create {}: {e}", d.display()))?;
+    }
+    fs::write(&out, bytes)
+        .map_err(|e| format!("can't write {}: {e}", out.display()))?;
+    Ok(out)
+}
+
+pub fn plot(g: Global, o: PlotOpts) -> CmdResult {
+    let cwd = std::env::current_dir()
+        .map_err(|e| format!("can't read the current folder: {e}"))?;
+    let path = trace_path(&cwd, o.file)?;
+    let csv_unit = wavedata::csv::unit_zs(o.time_unit).ok_or_else(|| {
+        format!("--time-unit {}: use s, ms, us, ns, ps or fs", o.time_unit)
+    })?;
+    {
+        let chosen = sweep_of(&path, o.analysis)?;
+        if let Some(p) = chosen {
+            if !o.exprs.is_empty() {
+                return Err(
+                    "--expr works on time-domain data (traces, CSV, transient analyses); \
+                     for AC use views like vdb(out) or v(out):phase"
+                        .into(),
+                );
+            }
+            return plot_xy(g, &o, &cwd, &path, &p);
+        }
+    }
+    let mut source = wavedata::Source::open(&path, csv_unit)?;
+    if let Some(x) = o.versus {
+        return plot_versus(g, &o, &cwd, &path, &mut source, (x, csv_unit));
+    }
+    let (sigs, specs) = pick_signals(&mut source, &path, o.signals, o.exprs)?;
     let (end, unit) = (source.end(), source.unit(csv_unit));
     let (from, to) = window(o.window, unit, end)?;
     let lanes: Vec<plot::Lane> = sigs
@@ -931,6 +1203,345 @@ pub fn plot(g: Global, o: PlotOpts) -> CmdResult {
         );
     }
     Ok(ExitCode::SUCCESS)
+}
+
+pub struct ExportOpts<'a> {
+    pub signals: &'a [String],
+    pub file: Option<&'a str>,
+    pub output: Option<&'a Path>,
+    pub analysis: Option<&'a str>,
+    pub exprs: &'a [String],
+    pub time_unit: &'a str,
+    pub step: Option<&'a str>,
+    pub levels: [Option<&'a str>; 2],
+    pub edge: Option<&'a str>,
+    pub window: &'a Window,
+}
+
+/// The first line of the netlists that `wave export` writes.
+const OURS: &str = "* Sources from rsvsim";
+
+/// `rsvsim wave export`: signals as a table or as ngspice sources.
+pub fn export(g: Global, o: ExportOpts) -> CmdResult {
+    let cwd = std::env::current_dir()
+        .map_err(|e| format!("can't read the current folder: {e}"))?;
+    let path = trace_path(&cwd, o.file)?;
+    let out = o.output.map(|p| cwd.join(p));
+    let format = match &out {
+        None => data::Format::Csv,
+        Some(p) => p
+            .extension()
+            .and_then(|e| data::Format::of(&e.to_string_lossy()))
+            .ok_or_else(|| {
+                format!(
+                    "{}: the output must end in .csv (a table) or .pwl, .cir, .inc, .sp \
+                     (ngspice sources); pictures: `rsvsim plot`",
+                    p.display()
+                )
+            })?,
+    };
+    if let Some(p) = &out
+        && p.exists()
+    {
+        let same = |a: &Path| fs::canonicalize(a).ok();
+        if same(p) == same(&path) {
+            return Err("the output is the file it reads".into());
+        }
+        // a netlist somebody wrote is not replaced
+        if format == data::Format::Pwl
+            && !fs::read_to_string(p).is_ok_and(|t| t.starts_with(OURS))
+        {
+            return Err(format!(
+                "{} exists and was not written by rsvsim; choose another name",
+                p.display()
+            ));
+        }
+    }
+    let csv_unit = wavedata::csv::unit_zs(o.time_unit).ok_or_else(|| {
+        format!("--time-unit {}: use s, ms, us, ns, ps or fs", o.time_unit)
+    })?;
+    let (text, names, notes) = match sweep_of(&path, o.analysis)? {
+        Some(raw) => export_sweep(&o, format, &raw)?,
+        None => {
+            let mut source = wavedata::Source::open(&path, csv_unit)?;
+            let every = source.names();
+            let wanted = if o.signals.is_empty() && o.exprs.is_empty() {
+                &every
+            } else if o.signals.is_empty() {
+                return Err("name the signals to write, --expr ones too".into());
+            } else {
+                o.signals
+            };
+            let (sigs, _) = pick_signals(&mut source, &path, wanted, o.exprs)?;
+            let unit = source.unit(csv_unit);
+            let range = window(o.window, unit, source.end())?;
+            let time =
+                |t: Option<&str>| t.map(|t| parse_time(t, unit)).transpose();
+            let names: Vec<String> =
+                sigs.iter().map(|s| s.name.clone()).collect();
+            let (text, notes) = match format {
+                data::Format::Csv => {
+                    (data::csv(&sigs, range, time(o.step)?)?, Vec::new())
+                }
+                data::Format::Pwl => {
+                    let mut l = data::Levels::default();
+                    let [low, high] = o.levels;
+                    if let Some(v) = low {
+                        l.low = wavedata::xy::parse_si(v)?;
+                    }
+                    if let Some(v) = high {
+                        l.high = wavedata::xy::parse_si(v)?;
+                    }
+                    if let Some(e) = time(o.edge)? {
+                        l.edge = e.max(1);
+                    }
+                    data::pwl(&sigs, range, l)?
+                }
+            };
+            (text, names, notes)
+        }
+    };
+    let Some(out) = out else {
+        // a closed pipe (`| head`) is no error
+        use std::io::Write;
+        let _ = std::io::stdout().write_all(text.as_bytes());
+        return Ok(ExitCode::SUCCESS);
+    };
+    if let Some(d) = out.parent() {
+        fs::create_dir_all(d)
+            .map_err(|e| format!("can't create {}: {e}", d.display()))?;
+    }
+    fs::write(&out, &text)
+        .map_err(|e| format!("can't write {}: {e}", out.display()))?;
+    if g.json {
+        print_json(&json!({
+            "ok": true, "output": out, "source": path, "signals": names,
+            "notes": notes,
+        }));
+    } else {
+        eprintln!(
+            "wrote {}: {} signal{}",
+            crate::render::display_path(&out, &cwd),
+            names.len(),
+            if names.len() == 1 { "" } else { "s" }
+        );
+        for n in &notes {
+            eprintln!("note: {n}");
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+type Exported = (String, Vec<String>, Vec<String>);
+
+/// The table of a DC or AC analysis.
+fn export_sweep(
+    o: &ExportOpts,
+    format: data::Format,
+    raw: &wavedata::raw::RawPlot,
+) -> Result<Exported, String> {
+    use wavedata::xy;
+    if format == data::Format::Pwl {
+        return Err(
+            "a source needs a signal over time; write DC and AC as .csv".into(),
+        );
+    }
+    if !o.exprs.is_empty() || o.step.is_some() {
+        return Err(
+            "--expr and --step are for signals over time; here a formula can be a signal: \
+             \"v(out)/v(in)\""
+                .into(),
+        );
+    }
+    let p = xy::XyPlot::from_raw(raw);
+    let every: Vec<String> = p
+        .names()
+        .iter()
+        .flat_map(|n| {
+            if p.complex {
+                vec![n.clone(), format!("{n}:phase")]
+            } else {
+                vec![n.clone()]
+            }
+        })
+        .collect();
+    let wanted = if o.signals.is_empty() {
+        &every
+    } else {
+        o.signals
+    };
+    let series = wanted
+        .iter()
+        .map(|s| p.series(s))
+        .collect::<Result<Vec<_>, _>>()?;
+    let (lo, hi) = p.x_range();
+    let end =
+        |t: &Option<String>, or: f64| t.as_deref().map_or(Ok(or), xy::parse_si);
+    let range = (end(&o.window.from, lo)?, end(&o.window.to, hi)?);
+    let text = data::sweep_csv(&p, &series, Some(range))?;
+    let names = series.into_iter().map(|s| s.name).collect();
+    Ok((text, names, Vec::new()))
+}
+
+/// The points of a signal over time; a step has both its values.
+fn points(s: &Sig) -> Vec<(f64, f64)> {
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    for (t, v) in &s.changes {
+        let Some(y) = v.as_f64() else { continue };
+        let t = wavedata::measure::seconds(*t);
+        if let Some(last) = out.last().filter(|_| !s.linear) {
+            out.push((t, last.1));
+        }
+        out.push((t, y));
+    }
+    out
+}
+
+/// The result of one `.meas` line on one curve.
+pub struct MeasRow {
+    pub name: String,
+    pub analysis: &'static str,
+    pub line: usize,
+    pub curve: Option<String>,
+    pub result: Result<wavedata::spice_meas::Found, String>,
+}
+
+/// The analysis of a raw file that a `.meas` line reads.
+pub fn raw_plot(
+    plots: &[wavedata::raw::RawPlot],
+    kind: Kind,
+) -> Option<wavedata::xy::XyPlot> {
+    plots
+        .iter()
+        .find(|p| match kind {
+            Kind::Tran => p.is_transient(),
+            Kind::Ac => p.complex,
+            Kind::Dc => p.name.to_lowercase().starts_with("dc"),
+        })
+        .map(wavedata::xy::XyPlot::from_raw)
+}
+
+type Points = Result<Vec<(f64, f64)>, String>;
+
+/// Run the `.meas` lines of a netlist; `other` gives signals that are not
+/// in a raw file.
+pub fn meas_rows(
+    net: &Netlist,
+    plot: &dyn Fn(Kind) -> Option<wavedata::xy::XyPlot>,
+    other: &dyn Fn(Kind, &str) -> Points,
+) -> Vec<MeasRow> {
+    let mut out = Vec::new();
+    for kind in [Kind::Tran, Kind::Ac, Kind::Dc] {
+        if !net.has(kind) {
+            continue;
+        }
+        let xy = plot(kind);
+        let labels = xy
+            .as_ref()
+            .map_or_else(|| vec![None], |p| p.curve_labels().to_vec());
+        for (k, label) in labels.iter().enumerate() {
+            let get = |name: &str| match &xy {
+                Some(p) => p.meas_points(name, k),
+                None => other(kind, name),
+            };
+            for (s, result) in net.run(kind, &get) {
+                out.push(MeasRow {
+                    name: s.name.clone(),
+                    analysis: kind.name(),
+                    line: s.line,
+                    curve: label.clone(),
+                    result,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// `rsvsim wave meas`: the `.meas` lines of a netlist on a finished run.
+pub fn meas(g: Global, circuit: &str, results: &str) -> CmdResult {
+    let cwd = std::env::current_dir()
+        .map_err(|e| format!("can't read the current folder: {e}"))?;
+    let bytes = fs::read(cwd.join(circuit))
+        .map_err(|e| format!("can't read {circuit}: {e}"))?;
+    let net = Netlist::parse(&String::from_utf8_lossy(&bytes))
+        .map_err(|e| format!("{circuit}: {e}"))?;
+    if net.statements.is_empty() {
+        return Err(format!("{circuit} has no .meas lines"));
+    }
+    let path = trace_path(&cwd, Some(results))?;
+    let is_raw = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("raw"));
+    let mut plots = Vec::new();
+    let mut sigs: Vec<Sig> = Vec::new();
+    if is_raw {
+        let bytes = fs::read(&path)
+            .map_err(|e| format!("can't read {results}: {e}"))?;
+        plots = wavedata::raw::parse(&bytes)
+            .map_err(|e| format!("{results}: {e}"))?;
+    } else {
+        let mut source = wavedata::Source::open(&path, CSV_UNIT)?;
+        let names = source.names();
+        sigs = source.load(&names);
+    }
+    let other = |kind: Kind, name: &str| {
+        if is_raw || kind != Kind::Tran {
+            return Err(format!("{results} has no {} analysis", kind.name()));
+        }
+        let full =
+            wavedata::resolve_name(sigs.iter().map(|s| s.name.as_str()), name)?;
+        sigs.iter()
+            .find(|s| s.name == full)
+            .map(points)
+            .ok_or_else(|| format!("no signal {name}"))
+    };
+    let found = meas_rows(&net, &|k| raw_plot(&plots, k), &other);
+    let failed = found.iter().filter(|r| r.result.is_err()).count();
+    let mut rows = Vec::new();
+    for m in found {
+        if g.json {
+            let mut v = json!({
+                "name": m.name, "analysis": m.analysis, "line": m.line,
+                "curve": m.curve,
+            });
+            match &m.result {
+                Ok(f) => {
+                    v["value"] = json!(f.value);
+                    v["at"] = json!(f.at);
+                }
+                Err(e) => v["error"] = json!(e),
+            }
+            rows.push(v);
+            continue;
+        }
+        let curve = m
+            .curve
+            .as_ref()
+            .map_or_else(String::new, |l| format!("   ({l})"));
+        match &m.result {
+            Ok(f) => {
+                let at =
+                    f.at.map_or_else(String::new, |x| format!("   at {x:.6e}"));
+                println!("{:<20}= {:.6e}{at}{curve}", m.name, f.value);
+            }
+            Err(e) => println!(
+                "{:<20}  failed: {e} ({circuit}:{}){curve}",
+                m.name, m.line
+            ),
+        }
+    }
+    if g.json {
+        print_json(&json!({
+            "ok": failed == 0, "circuit": circuit, "file": path,
+            "failed": failed, "results": rows,
+        }));
+    }
+    Ok(if failed == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }
 
 #[cfg(test)]

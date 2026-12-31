@@ -46,6 +46,36 @@ impl RawPlot {
         }) && !self.complex
     }
 
+    /// The plot as a raw file (text), which ngspice reads too.
+    pub fn write(&self) -> String {
+        let mut s = format!(
+            "Title: {}\nDate: {}\nPlotname: {}\nFlags: {}\n\
+             No. Variables: {}\nNo. Points: {}\nVariables:\n",
+            self.title.replace(['\r', '\n'], " "),
+            self.date,
+            self.name,
+            if self.complex { "complex" } else { "real" },
+            self.vars.len(),
+            self.points.len()
+        );
+        for (k, (name, kind)) in self.vars.iter().enumerate() {
+            s.push_str(&format!("\t{k}\t{name}\t{kind}\n"));
+        }
+        s.push_str("Values:\n");
+        for (i, row) in self.points.iter().enumerate() {
+            s.push_str(&format!(" {i}"));
+            for (k, v) in row.iter().enumerate() {
+                s.push_str(&format!("\t{v:e}"));
+                if self.complex {
+                    let im = self.imag.get(i).and_then(|r| r.get(k));
+                    s.push_str(&format!(",{:e}", im.unwrap_or(&0.0)));
+                }
+                s.push('\n');
+            }
+        }
+        s
+    }
+
     /// The vectors (not the scale) as analog signals over time.
     pub fn signals(&self) -> Vec<Sig> {
         let times: Vec<Zs> = self

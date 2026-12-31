@@ -178,7 +178,7 @@ fn check(args: &[String]) -> Result<bool, String> {
     let window = match command {
         Some("vision") => !shot,
         Some("debug") => has("--gui"),
-        Some("spice") => has("--vision"),
+        Some("spice" | "sweep") => has("--vision"),
         _ => false,
     };
     if window && has("--json") {

@@ -123,13 +123,15 @@ pub fn resolve_style(sig: &Sig, style: Style) -> Style {
         if style != Style::Auto {
             return style;
         }
-        if sig.linear {
-            return Style::Analog;
-        }
-        match sig.changes.first().map(|(_, v)| v) {
-            Some(Val::Real(_)) => Style::Analog,
-            Some(Val::Bits(b)) if b.len() == 1 => Style::Digital,
-            _ => Style::Hex,
+        // (a calculated signal can start with an unknown value)
+        let first = || sig.changes.iter().take(100).map(|(_, v)| v);
+        let one_bit = |v: &Val| matches!(v, Val::Bits(b) if b.len() == 1);
+        if sig.linear || first().any(|v| matches!(v, Val::Real(_))) {
+            Style::Analog
+        } else if !sig.changes.is_empty() && first().all(one_bit) {
+            Style::Digital
+        } else {
+            Style::Hex
         }
     }
 }
@@ -844,12 +846,62 @@ wrap.addEventListener("mousemove", e => {{
     )
 }
 
+/// Fonts for `sans-serif` and `monospace`: the database expects Arial and
+/// Courier New, which Linux seldom has, and leaves out text without a font.
+#[cfg(feature = "png")]
+pub fn choose_fonts(db: &mut resvg::usvg::fontdb::Database) {
+    let pick = |mono: bool, names: &[&str]| -> Option<String> {
+        let faces = || {
+            db.faces()
+                .flat_map(|f| f.families.iter().map(move |n| (f, &n.0)))
+        };
+        names
+            .iter()
+            .find(|n| faces().any(|(_, f)| f == *n))
+            .map(|n| (*n).to_string())
+            .or_else(|| {
+                faces()
+                    .find(|(f, _)| f.monospaced == mono)
+                    .or_else(|| faces().next())
+                    .map(|(_, n)| n.clone())
+            })
+    };
+    let sans = pick(
+        false,
+        &[
+            "Arial",
+            "Helvetica",
+            "Liberation Sans",
+            "DejaVu Sans",
+            "Noto Sans",
+        ],
+    );
+    let mono = pick(
+        true,
+        &[
+            "Courier New",
+            "Menlo",
+            "Liberation Mono",
+            "DejaVu Sans Mono",
+            "Noto Sans Mono",
+        ],
+    );
+    if let Some(f) = sans {
+        db.set_sans_serif_family(f);
+    }
+    if let Some(f) = mono {
+        db.set_monospace_family(f);
+    }
+}
+
 /// The SVG rendered to PNG at `scale` (fonts: the system's).
 #[cfg(feature = "png")]
 pub fn png(svg: &str, scale: f32) -> Result<Vec<u8>, String> {
     use resvg::{tiny_skia, usvg};
     let mut opt = usvg::Options::default();
-    opt.fontdb_mut().load_system_fonts();
+    let fonts = opt.fontdb_mut();
+    fonts.load_system_fonts();
+    choose_fonts(fonts);
     let tree = usvg::Tree::from_str(svg, &opt)
         .map_err(|e| format!("can't render the plot: {e}"))?;
     let size = tree.size();

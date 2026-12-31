@@ -73,7 +73,9 @@ rsvsim run some_tb.sv              # or name the files (rsvsim.toml is then not 
 and examples.
 
 `rsvsim.toml` holds the project (top module, sources, defines, trace, test cases);
-`~/.rsvsimrc` holds your tools and defaults. Most commands take `--json` (not `debug`).
+`~/.rsvsimrc` holds your tools and defaults. `rsvsim init --rc` also creates a `.rsvsimrc` in the project
+folder, for a project that needs other tools: it wins over the one in your home folder, and every line
+in it is off until you remove its `#`. Most commands take `--json` (not `debug`).
 
 ### Debugger
 
@@ -115,6 +117,93 @@ shows every value under the mouse. `--expr NAME=EXPR` adds a derived lane (`diff
 `time_ns`, or `--time-unit`) and one numeric column per signal, for example from `$fwrite` or
 ngspice.
 
+### Data and comparison
+
+```sh
+rsvsim wave diff old.raw new.raw --tol 10mV --time-tol 50ps   # analog values may be off a little
+rsvsim wave export --file rc.raw "v(out)" -o out.csv          # the numbers as a table
+rsvsim wave export --file tb.vcd clk q --high 1.8 -o in.pwl   # ngspice sources, to use with .include
+rsvsim wave meas rc.cir rc.raw                                # run the netlist's .meas lines again
+```
+
+- `wave diff` reads VCD, FST, CSV and transient raw files. Digital signals must be the same. Analog
+  ones are read between their samples, as two runs seldom have the same time steps. `--tol` is a part of
+  the signal's largest value (`1%`), a value (`10mV`, only for voltages) or both (`10mV,1uA`); 0.1 % for signals it doesn't cover.
+  The exit code is 1 when something differs, for scripts.
+- `wave export` writes the table or, for `.pwl`, a voltage source for each signal (current sources for
+  currents, one source for each bit of a bus). DC and AC analyses can be written as `.csv`. In a table
+  every signal is a column of numbers, so a digital signal read back from it has ramps, not steps.
+- `wave meas` needs no new simulation, so you can change a `.meas` line and see its result at once.
+
+In the window, the tolerance is in the Analysis panel under the compared file, with the largest
+difference of each analog signal, and File > Export also writes CSV and PWL.
+
+### Spectrum
+
+```sh
+rsvsim wave spectrum --file amp.raw "v(out)" --freq 1k --from 1ms    # THD, SNR, SNDR, SFDR, ENOB, harmonics
+rsvsim wave spectrum --file amp.raw "v(out)" -o spectrum.svg --log   # and a plot (.csv, .raw: the numbers)
+rsvsim wave spectrum --file adc.vcd code --clock clk                 # a converter: a sample at each clock edge
+rsvsim calc amp.raw "thd(v(out), 1k)" "enob(v(out))"
+```
+
+- The samples of an analog simulation are unevenly spaced; they are read at even steps first. The noise
+  floor is then mostly the simulator's own: a small `.tran` step and tight `reltol` lower it.
+- `--freq` is the frequency of the tone. With it only whole periods are used, so a few are enough.
+  Without it the largest line is the tone.
+- Leave out the start of the run, before the circuit has settled (`--from`).
+- `--window`: `harris` (Blackman-Harris) unless there are only a few whole periods, then none (`rect`).
+  THD, SNR and the others add up all of a line, so they hardly depend on it. The leakage of `hann` and
+  `hamming` can hide small harmonics.
+- THD counts harmonics 2 to 9 (`--harmonics`); higher ones count as noise. `--band 20,20k` leaves out
+  everything outside, for an oversampling converter.
+- ENOB is (SNDR - 1.76 dB) / 6.02 dB, for the signal as it is: use an input that fills the range.
+- A two's complement output: `--expr "s=signed(code)" s`.
+
+In the window: right-click a signal > Spectrum, or View > Spectrum panel. Drag in its plot to zoom,
+double-click to zoom out.
+
+### Eye diagram and jitter
+
+```sh
+rsvsim wave eye --file rx.raw "v(out)" -o eye.svg              # height, width, Q, jitter and a picture
+rsvsim wave eye --file rx.raw --expr "d=v(p)-v(n)" d --rate 10G
+rsvsim wave eye --file pll.raw "v(clk)" -o edges.csv           # a clock: period and cycle-to-cycle jitter
+rsvsim calc pll.raw "pjitter(v(clk))" "ccjitter(v(clk))"
+```
+
+- All bits are drawn over each other. The eye height is the lowest one to the highest zero in the middle
+  of the bit; the width is a bit without the peak-to-peak jitter; Q is (one - zero) / (sum of their RMS
+  noise).
+- Jitter is how far the edges are from even bit times. Those are a fit through all edges (no clock
+  recovery loop). Give `--rate` (`10G`, or a bit's time: `100ps`) when single bits are rare, or `--clock`
+  to use the rising edges of a clock; its own jitter then counts too.
+- `Rise - fall` is how much later rising edges are than falling ones.
+- A simulation has only the jitter that is in the circuit and its sources, and errors of its step size.
+
+In the window: right-click a signal > Eye diagram and jitter, or View > Eye diagram panel.
+
+### Parameter sweeps
+
+`rsvsim sweep` runs an ngspice circuit once for every value and measures each run. The circuit's file is
+not changed.
+
+```sh
+rsvsim sweep rc.cir -p r1=1k,2k,5k -m "tr=rise(v(out))"                    # a table
+rsvsim sweep amp.cir -p cl=1p:100p:dec5 -p temp=-40,27,125 -m "bw(v(out))" -o bw.svg
+rsvsim sweep inv.cir -p corner=tt,ss,ff -p vdd=1.6:2:0.1 -o inv.csv
+rsvsim sweep amp.cir -p m1.w=1u:10u:lin10 --analysis ac -m "pm(v(out))" -o pm.raw --vision
+```
+
+- `-p NAME=VALUES`: a `.param`, a part (`r1`, `vdd`), a size (`m1.w`), `temp`, or `corner` for the section
+  of the `.lib` line (`lib:mos_tt=mos_tt,mos_ss` if there are several). Values are a list or
+  `FROM:TO:STEP`; the step can be `lin10` (points) or `dec5` (points a decade).
+- With several `-p` every combination runs. In a plot or `.raw` file the first one is the x axis, and
+  each value of the others gives a curve.
+- Measured are the circuit's `.meas` lines and the `-m` formulas of the calculator.
+- `--keep FOLDER` keeps each run's raw file. Runs go in parallel (`--jobs`), also with
+  `--backend docker`.
+
 ### Calculator
 
 The same formulas work in three places: `rsvsim calc` prints a result, `rsvsim plot --expr` draws
@@ -134,14 +223,59 @@ rsvsim calc --functions                            # every function
 - Signals from signals: `deriv(x)`, `iinteg(x)` (running integral), `clip(x, 1us, 3us)`.
 - Math: `sqrt ln log10 db sin atan2 fact ncr` and more, `pi`, `**` for powers (`^` is XOR of bits).
   Numbers take SPICE scales: `10k`, `2meg`, `5n`, `5ns`.
+- Bus to analog and back: `dac(q, 0, 1.8)` (all zeros is 0 V, all ones 1.8 V), `adc(v(in), 8, 0, 1.8)`,
+  `logic(v(q), 0.9)` (0 and 1), `bus(v(d2), v(d1), v(d0))` and `sample(v(in), clk)` (the value at each
+  rising edge, held). A signed bus: `signed(q) * 0.01`.
 - They mix: `v(out) - avg(v(out))` is a signal, `db(pp(v(out)) / pp(v(in)))` a number. Units follow
   (`v(a) * i(r)` is in W).
 
 In the window, right-click a signal for **Measure** or **Send to Calculator**. Ctrl+click (⌘ on macOS)
 selects several signals; with two, the right-click menu has their difference, sum, product, ratio and
 delay. Measurements read the whole wave or the part between cursors A and B. **Plot** draws a formula
-as a new lane, which can be used in other formulas and is saved with the session. Time-domain files
-only: DC and AC sweeps have no calculator yet.
+as a new lane, which can be used in other formulas and is saved with the session.
+
+Your own functions work in all of them, for time signals and for DC and AC:
+
+```sh
+rsvsim calc --define "vov(g, s) = v(g) - v(s) - 0.45"      # kept in ~/.rsvsim_functions
+rsvsim calc amp.raw "ymin(vov(in, tail))"
+rsvsim calc --undefine vov
+```
+
+In the window they are under **My functions** in the Calculator. `RSVSIM_FUNCTIONS` names another file.
+
+One signal over another instead of over time (or over the swept value):
+
+```sh
+rsvsim plot --file osc.raw "v(q)" --vs "v(i)" -o xy.svg
+rsvsim plot --file mos.raw "i(vd)" --vs "v(gs)" -o id.svg
+```
+
+In the window: select two signals, right-click > Two signals > X-Y plot, or View > X-Y plot panel. In
+DC and AC views right-click a signal > Use as X axis. **Convert** in the right-click menu turns buses
+into analog signals and back.
+
+DC and AC analyses have functions of their own, in the same three places (`rsvsim plot` takes the
+formula in place of a vector):
+
+```sh
+rsvsim calc amp.raw --analysis ac "bw(v(out))" "pm(v(out)/v(in))" "gm(v(out)/v(in))"
+rsvsim calc inverter.raw "trip(v(out))" "nml(v(out))" "nmh(v(out))"
+rsvsim plot --file amp.raw --analysis ac "v(out)/v(in)" "gdelay(v(out))"
+```
+
+- AC: `bw` (3 dB bandwidth), `ugf` (unity-gain frequency), `gbw`, `dcgain`, `pm` and `gm` (phase and
+  gain margin; give them the gain around the whole loop). An inverting gain, whose phase starts at
+  180°, is counted from there.
+- DC: `trip` (switching point, output = input), `maxslope` (gain), `swing` (output range where the
+  gain is at least half its largest), `vil vih vol voh nml nmh` (noise margins).
+- Both: `value(x, at)`, `cross(x, level)`, `slope`, `ymax`, `ymin`, `pp`, `xmax`, `xmin`, and curves
+  such as `db`, `phase`, `gdelay` and `deriv`.
+- With a nested sweep there is a result for each curve. Without `--analysis`, a file's transient
+  analysis is used if it has one.
+
+In the window, right-click a plot for **Measure**, or open the **Calculator** in the toolbar. Each
+result stays in its list, is marked on the curves, and is saved with the session.
 
 ### ngspice: DC and AC analyses
 
@@ -245,7 +379,12 @@ they are at the top of the window. Help and About open as windows of their own; 
   the calculator use those of the framed one; right-click the waves for a
   menu (cursor A/B here, zoom here, fit horizontal or vertical, zoom back, the lane's format/colour/order, export); the status bar shows
   Δt and 1/Δt, the name column the values at A; `N`/`P` jump to the next/previous edge;
-- "Save session" writes `FILE.vision.toml` (lanes, panels, styles, window, cursors), loaded
+- **Measure** in the toolbar (`M`; `Esc` leaves it) measures at the mouse: rise or fall time (10 % to 90 %) with the
+  slew rate, pulse width, period with frequency and duty cycle, or two points, also on two signals. Click keeps a
+  measurement on the waves; right-click it to copy the value, to copy it as an ngspice `.meas` line, or to remove it.
+  "Table of values" lists every signal at A and B, its slope, minimum, maximum, average and RMS, and all measurements;
+- right-click an analog panel for "Horizontal cursor here", and drag the line to move it;
+- "Save session" writes `FILE.vision.toml` (lanes, panels, styles, window, cursors, measurements), loaded
   automatically next time.
 
 The "Analysis" button opens a side panel:
@@ -286,7 +425,7 @@ Claude Code and other MCP clients can use rsvsim in two ways:
 | `open_file`, `show_tab` | files and tabs; a file that is open is read again |
 | `add_signals`, `remove_signals`, `zoom`, `set_cursors` | what the window shows |
 | `read_values`, `calculate` | values at a time; the calculator |
-| `compare_file`, `export_waves`, `run_menu` | compare two runs; write a plot; any other menu entry |
+| `compare_file`, `export_waves`, `run_menu` | compare two runs; write a plot or its numbers; any other menu entry |
 | `debug_command` | the debugger's console (`rsvsim debug --gui`) |
 | `run_command` | any rsvsim command, apart from the window |
 

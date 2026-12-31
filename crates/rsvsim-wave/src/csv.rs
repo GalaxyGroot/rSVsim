@@ -45,6 +45,33 @@ fn delimiter(line: &str) -> char {
         .unwrap_or(',')
 }
 
+/// The cells of a line; a quoted one may hold the delimiter.
+fn split(line: &str, d: char) -> Vec<String> {
+    let mut out = vec![String::new()];
+    let mut quoted = false;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == d && !quoted {
+            out.push(String::new());
+            continue;
+        }
+        if c == '"' {
+            // two in a quoted cell are one
+            if !(quoted && chars.next_if_eq(&'"').is_some()) {
+                quoted = !quoted;
+                continue;
+            }
+        }
+        if let Some(cell) = out.last_mut() {
+            cell.push(c);
+        }
+    }
+    for cell in &mut out {
+        *cell = cell.trim().to_string();
+    }
+    out
+}
+
 /// Data rows: (line index, cells).
 type Rows = Vec<(usize, Vec<String>)>;
 
@@ -58,11 +85,7 @@ pub fn parse(text: &str, default_unit: Zs) -> Result<Vec<Sig>, String> {
         return Err("the CSV file is empty".into());
     };
     let d = delimiter(first);
-    let cells = |l: &str| -> Vec<String> {
-        l.split(d)
-            .map(|c| c.trim().trim_matches('"').to_string())
-            .collect()
-    };
+    let cells = |l: &str| split(l, d);
     let head = cells(first);
     if head.len() < 2 {
         return Err(

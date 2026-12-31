@@ -56,6 +56,8 @@ pub const KEYS: Section = Section {
             "Cursor A to the next / previous edge of the selected lane",
         ),
         ("Shift + N / P", "The same for cursor B"),
+        ("M", "The Measure tool on / off"),
+        ("Esc", "Leave the Measure tool"),
         ("Delete", "Remove the selected lane"),
         ("Ctrl/⌘ O", "Open a file"),
         ("Ctrl/⌘ W", "Close the tab"),
@@ -145,6 +147,32 @@ pub const FILES: Section = Section {
     ],
 };
 
+pub const MEASURE: Section = Section {
+    title: "Measure on the waves (toolbar > Measure)",
+    rows: &[
+        (
+            "Rise / fall time, Pulse width, Period and frequency",
+            "Follows the mouse and shows the edge, pulse or period there; click keeps it on the waves",
+        ),
+        (
+            "Two points",
+            "Click two points, also on two signals: time and value between them. Near an edge they snap to its middle, which gives a delay",
+        ),
+        (
+            "Right-click a measurement",
+            "Copy the value, copy it as an ngspice .meas line, or remove it",
+        ),
+        (
+            "Right-click a panel > Horizontal cursor here",
+            "A line at that value; drag it to move it. With two, the distance is shown",
+        ),
+        (
+            "Table of values",
+            "Each signal at A and B, slope, minimum, maximum, average and RMS of the visible part, A to B or the whole run",
+        ),
+    ],
+};
+
 pub const CALCULATOR: Section = Section {
     title: "Calculator (View > Calculator)",
     rows: &[
@@ -165,6 +193,89 @@ pub const CALCULATOR: Section = Section {
             "Selects several signals; with two, right-click > Two signals: difference, product, delay, ...",
         ),
         ("Between cursors", "Measures only from cursor A to cursor B"),
+    ],
+};
+
+pub const SPECTRUM: Section = Section {
+    title: "Spectrum (View > Spectrum)",
+    rows: &[
+        (
+            "Right-click a signal > Spectrum",
+            "Its tone, harmonics and noise: THD, SNR, SNDR, SFDR and effective bits (ENOB)",
+        ),
+        (
+            "Tone",
+            "The frequency of the input. With it only whole periods are used, so a few are enough; empty: the largest line",
+        ),
+        (
+            "Clock",
+            "For the data of a converter: one sample at each rising edge of this signal",
+        ),
+        (
+            "Range",
+            "Leave out the start, before the circuit has settled: zoom in and choose visible part, or use the cursors",
+        ),
+        (
+            "Drag in the plot  /  Double-click",
+            "Zoom in  /  back to the whole",
+        ),
+        (
+            "Save…",
+            "A picture, a table (.csv), or .raw to open as a plot of its own",
+        ),
+    ],
+};
+
+pub const EYE: Section = Section {
+    title: "Eye diagram (View > Eye diagram)",
+    rows: &[
+        (
+            "Right-click a signal > Eye diagram and jitter",
+            "All bits over each other; the opening's height and width, Q factor, and the jitter of the edges",
+        ),
+        (
+            "Bit rate",
+            "10G, or the time of one bit: 100ps; empty: found from the edges",
+        ),
+        ("Clock", "Cuts the bits at the rising edges of this signal"),
+        (
+            "Edges: how late they are",
+            "The jitter as a histogram: each edge against its even place",
+        ),
+        (
+            "A clock",
+            "Also its period jitter, and the jitter from cycle to cycle",
+        ),
+    ],
+};
+
+pub const VERSUS: Section = Section {
+    title: "X-Y plot and conversions",
+    rows: &[
+        (
+            "View > X-Y plot panel",
+            "Draws signals over another signal instead of time; the dots are cursors A and B",
+        ),
+        (
+            "Two signals > X-Y plot",
+            "The first signal selected is X (Ctrl+click selects several)",
+        ),
+        (
+            "Convert",
+            "An analog signal to 0 and 1 or to a bus, a bus to an analog signal; Edit formula sets the levels",
+        ),
+        (
+            "Two signals > Join to a bus",
+            "Bits or analog nodes as one bus; the first signal selected is the top bit",
+        ),
+        (
+            "DC and AC: right-click a signal > Use as X axis",
+            "The other signals are drawn over it",
+        ),
+        (
+            "Calculator > My functions",
+            "Your own functions, e.g. vov(g, s) = v(g) - v(s) - 0.45; rsvsim's commands know them too",
+        ),
     ],
 };
 
@@ -276,6 +387,28 @@ pub const XY_KEYS: Section = Section {
         ("Ctrl/⌘ O", "Open a file"),
         ("Ctrl/⌘ ,", "Settings: theme and icon colour"),
         ("Ctrl/⌘ Q", "Quit"),
+    ],
+};
+
+pub const XY_CALC: Section = Section {
+    title: "Calculator",
+    rows: &[
+        (
+            "Right-click a plot > Measure",
+            "AC: bandwidth, unity-gain frequency, phase and gain margin. DC: switching point, gain, output swing, noise margins. The result is marked on the curves",
+        ),
+        (
+            "Formula",
+            "pm(v(out)/v(in)), bw(v(out)), cross(v(out), 0.9), value(db(v(out)), 1meg); Enter calculates",
+        ),
+        (
+            "Plot",
+            "Draws a formula as a new panel: v(out)/v(in), gdelay(v(out)), deriv(v(out))",
+        ),
+        (
+            "Phase margin",
+            "For the gain around the whole loop. One that starts at 180 degrees (inverting) counts from there",
+        ),
     ],
 };
 
@@ -407,12 +540,19 @@ pub fn pick_waveform(start: Option<&Path>) -> Option<PathBuf> {
     waveforms(start).pick_file()
 }
 
+/// The folder of a file, for a dialog to start in. (`osc.raw` alone has an
+/// empty one, which dialogs ignore.)
+pub fn folder(file: &Path) -> Option<PathBuf> {
+    let file = std::path::absolute(file).ok()?;
+    file.parent().map(Path::to_path_buf)
+}
+
 fn waveforms(start: Option<&Path>) -> rfd::FileDialog {
     let mut d = rfd::FileDialog::new()
         .set_title("Open a waveform")
         .add_filter("Waveforms", &["vcd", "fst", "csv", "raw"])
         .add_filter("All files", &["*"]);
-    if let Some(dir) = start.and_then(Path::parent) {
+    if let Some(dir) = start.and_then(folder) {
         d = d.set_directory(dir);
     }
     d
@@ -433,7 +573,7 @@ pub fn pick_file(
         .set_title(title)
         .add_filter(filter.0, filter.1)
         .add_filter("All files", &["*"]);
-    if let Some(dir) = start.and_then(Path::parent) {
+    if let Some(dir) = start.and_then(folder) {
         d = d.set_directory(dir);
     }
     d.pick_file()
@@ -445,7 +585,7 @@ pub fn save_png_as(start: Option<&Path>) -> Option<PathBuf> {
         .set_title("Save a screenshot")
         .add_filter("PNG image", &["png"])
         .set_file_name("rsvsim-vision.png");
-    if let Some(dir) = start.and_then(Path::parent) {
+    if let Some(dir) = start.and_then(folder) {
         d = d.set_directory(dir);
     }
     d.save_file()

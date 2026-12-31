@@ -38,54 +38,6 @@ pub fn glitches(sig: &Sig, shorter_than: Zs) -> Vec<(Zs, Zs)> {
         .collect()
 }
 
-fn same(a: Option<&Val>, b: Option<&Val>) -> bool {
-    match (a, b) {
-        (Some(x), Some(y)) => match (x.as_u128(), y.as_u128()) {
-            (Some(p), Some(q)) => p == q,
-            _ => match (x, y) {
-                (Val::Real(p), Val::Real(q)) => {
-                    (p - q).abs() <= 1e-12 * p.abs().max(q.abs()).max(1e-30)
-                }
-                _ => x == y,
-            },
-        },
-        (None, None) => true,
-        _ => false,
-    }
-}
-
-/// The time ranges in `[0, end]` where `a` and `b` differ (numbers compare
-/// by value, so different widths of the same number are equal).
-pub fn differences(a: &Sig, b: &Sig, end: Zs) -> Vec<(Zs, Zs)> {
-    let mut times: Vec<Zs> = a
-        .changes
-        .iter()
-        .chain(&b.changes)
-        .map(|c| c.0)
-        .filter(|t| *t <= end)
-        .collect();
-    times.push(0);
-    times.sort_unstable();
-    times.dedup();
-    let mut out: Vec<(Zs, Zs)> = Vec::new();
-    let mut start: Option<Zs> = None;
-    for t in times {
-        let differ = !same(a.at(t), b.at(t));
-        match (differ, start) {
-            (true, None) => start = Some(t),
-            (false, Some(s)) => {
-                out.push((s, t));
-                start = None;
-            }
-            _ => {}
-        }
-    }
-    if let Some(s) = start {
-        out.push((s, end.max(s)));
-    }
-    out
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
     Info,
@@ -241,14 +193,6 @@ mod tests {
         assert_eq!(glitches(&s, 3), [(10, 12), (30, 31)]);
         assert_eq!(glitches(&s, 2), [(30, 31)]);
         assert!(glitches(&s, 1).is_empty());
-    }
-
-    #[test]
-    fn differences_as_ranges() {
-        let a = bits("a", &[(0, "0001"), (10, "0010"), (20, "0011")]);
-        let b = bits("b", &[(0, "1"), (10, "11"), (15, "10"), (25, "0100")]);
-        assert_eq!(differences(&a, &b, 40), [(10, 15), (20, 40)]);
-        assert!(differences(&a, &a, 40).is_empty());
     }
 
     #[test]

@@ -2,10 +2,17 @@
 //! and guess the top module (a module without ports, preferring testbench
 //! names).
 
-use std::{fs, path::Path, process::ExitCode};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
 
 use rsvsim_hdl::{ParseOptions, parse_file};
 use rsvsim_project::{PROJECT_FILE_NAME, expand, init_text};
+
+use rsvsim_toolchain::rc::{RC_ENV_VAR, RC_FILE_NAME, project_template};
 
 use crate::output::{CmdResult, print_json};
 
@@ -58,9 +65,45 @@ fn rel(root: &Path, p: &Path) -> String {
         .replace('\\', "/")
 }
 
-pub fn run(json: bool, force: bool) -> CmdResult {
+/// Write the project's `.rsvsimrc`; one that exists stays as it is.
+fn write_rc(root: &Path) -> Result<PathBuf, String> {
+    let path = root.join(RC_FILE_NAME);
+    fs::File::create_new(&path)
+        .and_then(|mut f| f.write_all(project_template().as_bytes()))
+        .map_err(|e| format!("can't write {}: {e}", path.display()))?;
+    Ok(path)
+}
+
+fn say_rc(path: &Path) {
+    println!(
+        "wrote {} (every setting is off; remove a # to use one here)",
+        path.display()
+    );
+    if std::env::var_os(RC_ENV_VAR).is_some() {
+        println!("note: {RC_ENV_VAR} is set, so this file is not read");
+    }
+}
+
+pub fn run(json: bool, force: bool, rc: bool) -> CmdResult {
     let root = std::env::current_dir().map_err(|e| e.to_string())?;
     let target = root.join(PROJECT_FILE_NAME);
+    let rc_file = root.join(RC_FILE_NAME);
+    if rc && rc_file.exists() {
+        return Err(format!(
+            "{} already exists; edit it, or delete it first",
+            rc_file.display()
+        ));
+    }
+    if rc && target.exists() && !force {
+        // a project already: only the settings are missing
+        let path = write_rc(&root)?;
+        if json {
+            print_json(&serde_json::json!({ "ok": true, "rc": path }));
+        } else {
+            say_rc(&path);
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
     if target.exists() && !force {
         return Err(format!(
             "{} already exists (use --force to replace it)",
@@ -112,9 +155,11 @@ pub fn run(json: bool, force: bool) -> CmdResult {
         init_text(top.as_deref(), &sources, note.as_deref()),
     )
     .map_err(|e| format!("can't write {}: {e}", target.display()))?;
+    let rc = if rc { Some(write_rc(&root)?) } else { None };
     if json {
         print_json(&serde_json::json!({
             "ok": true, "file": target, "top": top, "sources": sources, "note": note,
+            "rc": rc,
         }));
     } else {
         println!(
@@ -126,6 +171,9 @@ pub fn run(json: bool, force: bool) -> CmdResult {
         );
         if let Some(n) = note {
             println!("note: {n}");
+        }
+        if let Some(p) = &rc {
+            say_rc(p);
         }
         println!("next: `rsvsim run`");
     }

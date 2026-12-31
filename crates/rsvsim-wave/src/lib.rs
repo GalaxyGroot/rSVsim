@@ -7,12 +7,22 @@ mod trace;
 
 pub mod analysis;
 pub mod banner;
+pub mod compare;
+pub mod convert;
 pub mod csv;
+pub mod data;
 pub mod expr;
+pub mod eye;
+pub mod func;
 pub mod history;
 pub mod measure;
+pub mod meter;
+pub mod param;
 pub mod plot;
 pub mod raw;
+pub mod spectrum;
+pub mod spice_meas;
+pub mod sweep;
 pub mod vector;
 pub mod xy;
 

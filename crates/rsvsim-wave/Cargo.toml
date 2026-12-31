@@ -14,6 +14,7 @@ png = ["dep:resvg"]
 
 [dependencies]
 rsvsim-cond.workspace = true
+serde.workspace = true
 wellen.workspace = true
 resvg = { workspace = true, optional = true }
 

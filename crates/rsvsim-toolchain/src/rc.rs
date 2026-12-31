@@ -180,6 +180,82 @@ pub fn spec(key: &str) -> Option<&'static KeySpec> {
     KEYS.iter().find(|k| k.key == key)
 }
 
+/// An example value for a key, as written in the file.
+fn example(spec: &KeySpec) -> String {
+    let os = |windows: &str, other: &str| {
+        let p = if cfg!(windows) { windows } else { other };
+        format!("\"{p}\"")
+    };
+    match spec.key {
+        "tools.cxx" => os("C:/msys64/ucrt64/bin/g++.exe", "/usr/bin/g++"),
+        "tools.verilator" => os(
+            "C:/msys64/ucrt64/bin/verilator_bin.exe",
+            "/usr/local/bin/verilator_bin",
+        ),
+        "tools.verilator_root" => os(
+            "C:/msys64/ucrt64/share/verilator",
+            "/usr/local/share/verilator",
+        ),
+        "tools.docker" => os(
+            "C:/Program Files/Docker/Docker/resources/bin/docker.exe",
+            "/usr/bin/docker",
+        ),
+        "tools.wave_viewer" => os("C:/tools/viewer.exe", "/usr/bin/viewer"),
+        "tools.ngspice" => {
+            os("C:/ngspice/bin/ngspice_con.exe", "/usr/bin/ngspice")
+        }
+        "docker.image" => "\"ghcr.io/galaxygroot/asic-tools\"".into(),
+        "docker.pdk" => "\"~/pdk\"".into(),
+        "msvc.vcvars" => "\"C:/path/to/vcvars64.bat\"".into(),
+        "build.cxx_flags" => "[\"-O2\"]".into(),
+        "build.verilator_flags" => "[\"-Wno-fatal\"]".into(),
+        _ => match spec.kind {
+            Kind::Str | Kind::Path => "\"\"".into(),
+            Kind::Choice(words) => {
+                format!("\"{}\"", words.first().unwrap_or(&""))
+            }
+            Kind::Int => "0".into(),
+            Kind::Bool => "true".into(),
+            Kind::StrList => "[]".into(),
+            Kind::PathList => "[\"~/bin\"]".into(),
+            Kind::Map => "{ NAME = \"value\" }".into(),
+        },
+    }
+}
+
+/// A `.rsvsimrc` for one project, with every setting commented out: it
+/// changes nothing until a line is uncommented.
+pub fn project_template() -> String {
+    let mut out = String::from(
+        "# rSVsim settings for this project only.\n\
+         #\n\
+         # Every line is off. Remove the # in front of a setting to use it\n\
+         # here instead of the one in the .rsvsimrc of your home folder.\n\
+         # `rsvsim config show` tells where each value comes from.\n\
+         # In Windows paths write / or \\\\, not a single \\.\n\n\
+         version = 1\n",
+    );
+    let mut table = "";
+    for spec in KEYS {
+        let Some((t, name)) = spec.key.split_once('.') else {
+            continue;
+        };
+        if t == "checked" {
+            continue; // rsvsim setup's own notes
+        }
+        if t != table {
+            out.push_str(&format!("\n[{t}]\n"));
+            table = t;
+        }
+        out.push_str(&format!("# {}", spec.help));
+        if let Kind::Choice(words) = spec.kind {
+            out.push_str(&format!(": {}", words.join(", ")));
+        }
+        out.push_str(&format!("\n#{name} = {}\n", example(spec)));
+    }
+    out
+}
+
 /// A setting value.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
@@ -802,6 +878,28 @@ mod tests {
         map: HashMap<&'static str, String>,
     ) -> impl Fn(&str) -> Option<String> {
         move |k| map.get(k).cloned()
+    }
+
+    #[test]
+    fn project_template_is_off_until_uncommented() {
+        let env = env_of(HashMap::new());
+        let parse = |t: &str| parse_rc(t, Path::new("rc"), &env, None);
+        let text = project_template();
+        let off = parse(&text).unwrap();
+        assert!(off.values.is_empty() && off.warnings.is_empty());
+        // settings are `#name = value`, remarks `# text`
+        let on: String = text
+            .lines()
+            .map(|l| match l.strip_prefix('#') {
+                Some(r) if !r.is_empty() && !r.starts_with(' ') => r,
+                _ => l,
+            })
+            .flat_map(|l| [l, "\n"])
+            .collect();
+        let on = parse(&on).unwrap();
+        assert!(on.warnings.is_empty(), "{:?}", on.warnings);
+        let own = KEYS.iter().filter(|k| !k.key.starts_with("checked."));
+        assert_eq!(on.values.len(), own.count());
     }
 
     #[test]

@@ -57,6 +57,10 @@ pub enum Command {
         /// Replace an existing rsvsim.toml.
         #[arg(long)]
         force: bool,
+        /// Also create a .rsvsimrc for this project, with every setting
+        /// commented out.
+        #[arg(long)]
+        rc: bool,
     },
     /// Check the design with Verilator's linter (-Wall).
     Lint {
@@ -152,6 +156,10 @@ pub enum Command {
         /// `low=q[3:0]`, `hot=v(out) > 0.5`), repeatable; time-domain files.
         #[arg(long = "expr", value_name = "NAME=EXPR")]
         exprs: Vec<String>,
+        /// Draw the signals over this one instead of over time (or over the
+        /// swept value of a DC or AC analysis).
+        #[arg(long = "vs", value_name = "SIGNAL")]
+        versus: Option<String>,
         /// Open the result with the system's default program.
         #[arg(long)]
         open: bool,
@@ -172,9 +180,20 @@ pub enum Command {
         /// Time unit of a CSV file whose time column names none.
         #[arg(long, default_value = "ns")]
         time_unit: String,
-        /// List every function.
+        /// Which analysis of a raw file: tran, dc, ac, or part of its name
+        /// (default: the transient one, else the first with data).
+        #[arg(long)]
+        analysis: Option<String>,
+        /// List every function, yours too.
         #[arg(long)]
         functions: bool,
+        /// Keep a function of your own for all formulas (repeatable), e.g.
+        /// `vov(g, s) = v(g) - v(s) - 0.45`.
+        #[arg(long, value_name = "F(X)=FORMULA")]
+        define: Vec<String>,
+        /// Forget a function of your own.
+        #[arg(long, value_name = "NAME")]
+        undefine: Vec<String>,
         #[command(flatten)]
         window: Window,
     },
@@ -204,6 +223,13 @@ pub enum Command {
         /// Another run to compare with (differences are marked).
         #[arg(long, value_name = "FILE")]
         compare: Option<PathBuf>,
+        /// How far analog values may be off from that run: 1%, 10mV or
+        /// 10mV,1uA (default 0.1%).
+        #[arg(long, default_value = "", hide_default_value = true)]
+        tol: String,
+        /// How far edges may move, for example 50ps.
+        #[arg(long, default_value = "", hide_default_value = true)]
+        time_tol: String,
         /// A simulation log (`rsvsim run 2>&1 | tee run.log`) shown as markers.
         #[arg(long, value_name = "FILE")]
         log: Option<PathBuf>,
@@ -251,6 +277,48 @@ pub enum Command {
         #[arg(short, long, default_value = "plot.svg")]
         output: PathBuf,
         /// Open the result in rsvsim-vision (with --plot signals shown).
+        #[arg(long)]
+        vision: bool,
+    },
+    /// Run an ngspice circuit for many parameter values and measure each.
+    Sweep {
+        /// The circuit (.cir, .sp, .spice) with its analyses (.tran, ...).
+        circuit: PathBuf,
+        /// A value to change: `rl=1k,2k,5k`, `temp=-40:125:55` (from, to,
+        /// step), `cl=1p:1n:dec5` or `vdd=1:2:lin11`. A name is a .param, a
+        /// part (r1), a size (m1.w), temp, or corner for the section of the
+        /// .lib line. Repeatable: every combination runs.
+        #[arg(
+            short,
+            long = "param",
+            value_name = "NAME=VALUES",
+            required = true
+        )]
+        params: Vec<String>,
+        /// What to measure in each run, `NAME=FORMULA` or a formula of
+        /// `rsvsim calc` (repeatable). The circuit's .meas lines are always
+        /// measured.
+        #[arg(short, long = "measure", value_name = "NAME=FORMULA")]
+        measures: Vec<String>,
+        /// Which analysis the formulas read: tran, dc, ac (default: the
+        /// transient one, else the first with data).
+        #[arg(long)]
+        analysis: Option<String>,
+        /// Also write the results: a table (.csv), an ngspice file for
+        /// rsvsim vision (.raw), or a plot (.svg, .pdf, .png, .html, ...).
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Keep the raw file of each run in this folder.
+        #[arg(long, value_name = "FOLDER")]
+        keep: Option<PathBuf>,
+        /// How many runs at a time (default: one for each processor, up to
+        /// 8).
+        #[arg(short, long)]
+        jobs: Option<usize>,
+        /// Where ngspice runs, as for `rsvsim spice`.
+        #[arg(long, value_enum)]
+        backend: Option<Backend>,
+        /// Open the .raw result in rsvsim-vision.
         #[arg(long)]
         vision: bool,
     },
@@ -371,11 +439,136 @@ pub enum WaveAction {
         #[command(flatten)]
         window: Window,
     },
-    /// Report the first time and signals where two traces differ.
+    /// Write signals as a table (.csv) or ngspice sources (.pwl).
+    Export {
+        /// The signals, as for `rsvsim plot` (default: all of them).
+        signals: Vec<String>,
+        /// The .vcd, .fst, .csv or ngspice .raw file; defaults to the latest
+        /// trace.
+        #[arg(long)]
+        file: Option<String>,
+        /// The output: .csv, or .pwl, .cir, .inc, .sp for ngspice sources.
+        /// Without it the table is printed.
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Which analysis of a raw file: tran, dc or ac.
+        #[arg(long)]
+        analysis: Option<String>,
+        /// A derived signal `NAME=EXPR` that can be named as a signal
+        /// (repeatable).
+        #[arg(long = "expr", value_name = "NAME=EXPR")]
+        exprs: Vec<String>,
+        /// Time unit of a CSV file whose time column names none.
+        #[arg(long, default_value = "ns")]
+        time_unit: String,
+        /// .csv: a row every STEP (e.g. 1ns), not at every sample.
+        #[arg(long)]
+        step: Option<String>,
+        /// Sources: the voltage of a digital 1 (default 1).
+        #[arg(long, allow_hyphen_values = true)]
+        high: Option<String>,
+        /// Sources: the voltage of a digital 0 (default 0).
+        #[arg(long, allow_hyphen_values = true)]
+        low: Option<String>,
+        /// Sources: rise and fall time of digital signals (default 100ps).
+        #[arg(long)]
+        edge: Option<String>,
+        #[command(flatten)]
+        window: Window,
+    },
+    /// The eye diagram of a data signal, and jitter.
+    Eye {
+        /// The signals, as for `rsvsim plot`.
+        #[arg(required = true)]
+        signals: Vec<String>,
+        /// The .vcd, .fst, .csv or ngspice .raw file; defaults to the latest
+        /// trace.
+        #[arg(long)]
+        file: Option<String>,
+        /// Bits per second (10G), or the time of one bit (100ps). Default:
+        /// found from the edges.
+        #[arg(long)]
+        rate: Option<String>,
+        /// Cut the bits at the rising edges of this signal.
+        #[arg(long, conflicts_with = "rate")]
+        clock: Option<String>,
+        /// The value that decides 0 or 1 (default: the middle).
+        #[arg(long, allow_hyphen_values = true)]
+        level: Option<String>,
+        /// Also write a picture (.svg, .pdf, .png, .eps, .ps), or every edge
+        /// as a table (.csv).
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// A derived signal `NAME=EXPR` that can be named as a signal
+        /// (repeatable).
+        #[arg(long = "expr", value_name = "NAME=EXPR")]
+        exprs: Vec<String>,
+        /// Time unit of a CSV file whose time column names none.
+        #[arg(long, default_value = "ns")]
+        time_unit: String,
+        #[command(flatten)]
+        range: Window,
+    },
+    /// The spectrum of a signal: distortion, noise and ENOB.
+    Spectrum {
+        /// The signals, as for `rsvsim plot`.
+        #[arg(required = true)]
+        signals: Vec<String>,
+        /// The .vcd, .fst, .csv or ngspice .raw file; defaults to the latest
+        /// trace.
+        #[arg(long)]
+        file: Option<String>,
+        /// The frequency of the tone, e.g. 1k or 2.5meg (default: the
+        /// largest line). Only whole periods of it are used.
+        #[arg(long)]
+        freq: Option<String>,
+        /// Take a sample at each rising edge of this signal, for the data
+        /// of a converter.
+        #[arg(long, conflicts_with = "points")]
+        clock: Option<String>,
+        /// How many samples to take (default: enough for the signal).
+        #[arg(long)]
+        points: Option<usize>,
+        /// rect, hann, hamming, blackman, harris or flattop (default:
+        /// harris; for a few whole periods rect).
+        #[arg(long)]
+        window: Option<String>,
+        /// The highest harmonic that counts as distortion.
+        #[arg(long, default_value_t = 9)]
+        harmonics: usize,
+        /// Only this part counts, e.g. 20,20k: the band of an oversampling
+        /// converter.
+        #[arg(long, value_name = "FROM,TO")]
+        band: Option<String>,
+        /// Also write the spectrum: a plot (.svg, .pdf, .png, .html, .eps,
+        /// .ps), a table (.csv) or an analysis for `rsvsim vision` (.raw).
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Plot over a logarithmic frequency axis.
+        #[arg(long)]
+        log: bool,
+        /// A derived signal `NAME=EXPR` that can be named as a signal
+        /// (repeatable).
+        #[arg(long = "expr", value_name = "NAME=EXPR")]
+        exprs: Vec<String>,
+        /// Time unit of a CSV file whose time column names none.
+        #[arg(long, default_value = "ns")]
+        time_unit: String,
+        #[command(flatten)]
+        range: Window,
+    },
+    /// Run a netlist's .meas lines on a saved result.
+    Meas {
+        /// The netlist with the .meas lines.
+        circuit: String,
+        /// The result: an ngspice .raw file, or a .csv, .vcd or .fst.
+        results: String,
+    },
+    /// Report the first time and signals where two results differ.
     Diff {
-        /// The first (reference) trace.
+        /// The first (reference) file: .vcd, .fst, .csv or ngspice .raw.
         a: String,
-        /// The second trace.
+        /// The second file.
         b: String,
         /// Match signals whose names differ: names in A starting with OLD
         /// are compared with names in B starting with NEW (repeatable).
@@ -387,6 +580,13 @@ pub enum WaveAction {
         /// Differing signals to list.
         #[arg(long, default_value_t = 10)]
         show: usize,
+        /// How far analog values may differ: 1% (of the signal's largest
+        /// value), 10mV, or 10mV,1uA (default 0.1%; 0: not at all).
+        #[arg(long, default_value = "", hide_default_value = true)]
+        tol: String,
+        /// How far edges may move, for example 50ps.
+        #[arg(long)]
+        time_tol: Option<String>,
         /// Open B in rsvsim-vision when they differ.
         #[arg(long)]
         open: bool,

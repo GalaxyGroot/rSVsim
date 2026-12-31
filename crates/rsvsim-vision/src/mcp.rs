@@ -15,7 +15,7 @@ use rsvsim_mcp::tools::{
 };
 use rsvsim_wave::plot::{Style, resolve_specs};
 use rsvsim_wave::xy::{parse_si, si6};
-use rsvsim_wave::{Sig, Val, Zs, format_time, parse_time};
+use rsvsim_wave::{Sig, Val, Zs, data, format_time, parse_time};
 use serde_json::{Map, Value, json};
 
 use crate::app::App;
@@ -505,6 +505,7 @@ fn listed<'a>(names: impl Iterator<Item = &'a String>, a: &Args) -> String {
 fn export(
     a: &Args,
     svg: &dyn Fn(&Opts) -> Result<String, String>,
+    numbers: &dyn Fn(&Opts, data::Format) -> Result<String, String>,
 ) -> Result<String, String> {
     let to = path(str_arg(a, "file").unwrap_or_default())?;
     if to.exists() && !bool_arg(a, "overwrite") {
@@ -523,7 +524,14 @@ fn export(
         width: width.clamp(200, 8000) as u32,
         title: str_arg(a, "title").unwrap_or_default().into(),
         cursors: true,
+        high: str_arg(a, "high").unwrap_or("1").into(),
     };
+    let ext = to.extension().map(|e| e.to_string_lossy().into_owned());
+    if let Some(f) = ext.and_then(|e| data::Format::of(&e)) {
+        std::fs::write(&to, numbers(&o, f)?)
+            .map_err(|e| format!("can't write {}: {e}", to.display()))?;
+        return Ok(format!("wrote {}", to.display()));
+    }
     crate::app::write_export(&svg(&o)?, &to, Default::default())?;
     Ok(format!("wrote {}", to.display()))
 }
@@ -690,11 +698,78 @@ fn time_tool(
                 r
             }
         }
+        "spectrum" => {
+            let text = |k: &str| str_arg(a, k).unwrap_or_default().to_string();
+            let signal = m.full_name(&text("signal"))?;
+            let clock = match text("clock").as_str() {
+                "" => String::new(),
+                c => m.full_name(c)?,
+            };
+            let between = bool_arg(a, "between_cursors");
+            if between && (m.cursor_a.is_none() || m.cursor_b.is_none()) {
+                return Err("set both cursors first (set_cursors)".into());
+            }
+            let s = &mut app.spectrum;
+            s.open(&signal);
+            (s.freq, s.window) = (text("freq"), text("window"));
+            (s.band, s.clock) = (text("band"), clock);
+            s.range = if between {
+                crate::spectrum::Range::Cursors
+            } else {
+                crate::spectrum::Range::All
+            };
+            s.text(&mut app.m)?
+        }
+        "eye" => {
+            let text = |k: &str| str_arg(a, k).unwrap_or_default().to_string();
+            let signal = m.full_name(&text("signal"))?;
+            let clock = match text("clock").as_str() {
+                "" => String::new(),
+                c => m.full_name(c)?,
+            };
+            let between = bool_arg(a, "between_cursors");
+            if between && (m.cursor_a.is_none() || m.cursor_b.is_none()) {
+                return Err("set both cursors first (set_cursors)".into());
+            }
+            let e = &mut app.eye;
+            e.open(&signal);
+            (e.rate, e.level, e.clock) = (text("rate"), text("level"), clock);
+            e.range = if between {
+                crate::spectrum::Range::Cursors
+            } else {
+                crate::spectrum::Range::All
+            };
+            e.text(&mut app.m)?
+        }
+        "define_function" => define(a)?,
+        "xy_plot" => {
+            let x = m.full_name(str_arg(a, "x").unwrap_or_default())?;
+            let y = list_arg(a, "y")
+                .iter()
+                .map(|n| m.full_name(n))
+                .collect::<Result<Vec<_>, _>>()?;
+            let between = bool_arg(a, "between_cursors");
+            if between && (m.cursor_a.is_none() || m.cursor_b.is_none()) {
+                return Err("set both cursors first (set_cursors)".into());
+            }
+            app.versus.open(&x, &y);
+            app.versus.range = if between {
+                crate::spectrum::Range::Cursors
+            } else {
+                crate::spectrum::Range::All
+            };
+            app.versus.text(&mut app.m)?
+        }
         "compare_file" => {
             if app.live.is_some() {
                 return Err("not while debugging".into());
             }
             let f = path(str_arg(a, "file").unwrap_or_default())?;
+            let tol = ["tolerance", "time_tolerance"]
+                .map(|k| str_arg(a, k).unwrap_or_default().to_string());
+            if tol.iter().any(|t| !t.is_empty()) {
+                app.set_tolerance(&tol[0], &tol[1])?;
+            }
             app.compare_with(&f);
             let m = &app.m;
             let Some(c) = m.compare.as_ref().filter(|c| c.path == f) else {
@@ -709,6 +784,13 @@ fn time_tool(
             if let Some(t) = first {
                 s.push_str(&format!(", the first at {}", format_time(t)));
             }
+            for (name, t, by) in m.worst() {
+                s.push_str(&format!(
+                    "\n{name}: at most {} off, at {}",
+                    si6(by.abs(), m.unit(name)),
+                    si6(rsvsim_wave::measure::seconds(t), "s")
+                ));
+            }
             if !c.missing.is_empty() {
                 s.push_str(&format!(
                     "\nnot in that file: {}",
@@ -717,7 +799,11 @@ fn time_tool(
             }
             s
         }
-        "export_waves" => export(a, &|o| crate::app::export_svg(m, o))?,
+        "export_waves" => {
+            export(a, &|o| crate::app::export_svg(m, o), &|o, f| {
+                crate::app::export_data(m, o, f)
+            })?
+        }
         _ => return Err(format!("unknown tool `{name}`")),
     })
 }
@@ -881,12 +967,48 @@ fn sweep_tool(app: &mut XyApp, name: &str, a: &Args) -> Result<String, String> {
                 .collect();
             format!("at {}\n{}", si6(at, &unit), lines.join("\n"))
         }
-        "export_waves" => export(a, &|o| app.export(o))?,
-        "calculate" | "compare_file" => {
+        "export_waves" => {
+            export(a, &|o| app.export(o), &|o, f| app.export_data(o, f))?
+        }
+        "calculate" => {
+            let f = str_arg(a, "formula").unwrap_or_default().trim();
+            if f.is_empty() {
+                return Err("give a formula".into());
+            }
+            if str_arg(a, "plot_as").is_some() {
+                app.plot.series(f)?;
+                app.add(f.to_string());
+                return Ok(format!("added {f}"));
+            }
+            let e = rsvsim_wave::sweep::evaluate(
+                &app.plot,
+                f,
+                &Default::default(),
+            )?;
+            if crate::sweepcalc::is_curve(&e) {
+                return Err("the result is a curve: give plot_as to draw it, \
+                            or measure it, e.g. ymax(...)"
+                    .into());
+            }
+            app.calc.run(&app.plot, f);
+            format!("{f} = {}", crate::sweepcalc::lines(&e).join(", "))
+        }
+        "define_function" => define(a)?,
+        "spectrum" | "eye" | "xy_plot" | "compare_file" => {
             return Err("only for time plots (transient analyses)".into());
         }
         _ => return Err(format!("unknown tool `{name}`")),
     })
+}
+
+/// A function for the formulas, until the window closes.
+fn define(a: &Args) -> Result<String, String> {
+    let text = str_arg(a, "definition").unwrap_or_default();
+    let f = rsvsim_wave::func::parse(text)
+        .unwrap_or_else(|| Err("write name(a, b) = formula".into()))?;
+    let shown = format!("formulas know {f}");
+    rsvsim_wave::func::define(f);
+    Ok(shown)
 }
 
 /// The value of each curve at `x`.
@@ -1198,6 +1320,35 @@ mod tests {
         run(&mut s, "export_waves", json!({ "file": out })).unwrap();
         let e = run(&mut s, "export_waves", json!({ "file": out }));
         assert!(e.unwrap_err().contains("overwrite"));
+        let out = d.path().join("out.csv");
+        run(&mut s, "export_waves", json!({ "file": out })).unwrap();
+        let t = std::fs::read_to_string(&out).unwrap();
+        assert!(t.starts_with("time_s,"), "{t}");
+        let c =
+            json!({ "file": f, "tolerance": "1%", "time_tolerance": "1ns" });
+        let t = run(&mut s, "compare_file", c).unwrap();
+        assert!(t.contains("0 differences"), "{t}");
+        // this file is far too short for a reading, but the panel opens
+        let r = run(&mut s, "spectrum", json!({ "signal": "v(out)" }));
+        assert!(!r.is_ok_and(|t| t.is_empty()));
+        let c = json!({ "signal": "nothing" });
+        assert!(run(&mut s, "spectrum", c).is_err());
+        let c = json!({ "signal": "nothing" });
+        assert!(run(&mut s, "eye", c).is_err());
+        let c = json!({ "x": "v(out)", "y": ["v(out)"] });
+        assert!(run(&mut s, "xy_plot", c).unwrap().contains("points"));
+        let c = json!({ "x": "v(out)", "y": [] });
+        assert!(run(&mut s, "xy_plot", c).is_err());
+        let c = json!({ "definition": "mcp_twice(x) = 2*x" });
+        run(&mut s, "define_function", c).unwrap();
+        let c = json!({ "formula": "mcp_twice(4)" });
+        assert!(run(&mut s, "calculate", c).unwrap().contains("= 8"));
+        let c = json!({ "definition": "avg(x) = 2*x" });
+        assert!(run(&mut s, "define_function", c).is_err());
+        let c = json!({ "signal": "v(out)", "rate": "x" });
+        assert!(run(&mut s, "eye", c).is_err());
+        let c = json!({ "file": f, "tolerance": "much" });
+        assert!(run(&mut s, "compare_file", c).is_err());
     }
 
     #[test]
@@ -1216,7 +1367,14 @@ mod tests {
         assert!(
             run(&mut s, "add_signals", json!({ "signals": ["no"] })).is_err()
         );
-        assert!(run(&mut s, "calculate", json!({ "formula": "1" })).is_err());
+        let c = json!({ "formula": "cross(v(out), 1)" });
+        let t = run(&mut s, "calculate", c).unwrap();
+        assert!(t.starts_with("cross(v(out), 1) = "), "{t}");
+        let c = |f: &str| json!({ "formula": f });
+        assert!(run(&mut s, "calculate", c("v(out)*2")).is_err());
+        assert!(run(&mut s, "calculate", c("bw(v(out))")).is_err());
+        let c = json!({ "formula": "v(out)*2", "plot_as": "twice" });
+        run(&mut s, "calculate", c).unwrap();
         run(&mut s, "show_tab", json!({ "tab": 2, "close": true })).unwrap();
         assert_eq!(front(&mut s)["kind"], "time");
         assert!(run(&mut s, "show_tab", json!({ "tab": 2 })).is_err());

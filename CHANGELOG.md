@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.1.15
+
+- `rsvsim vision`: measure on the waves. **Measure** in the toolbar (`M`) shows rise and fall time, slew rate, pulse
+  width, period, frequency, duty cycle or the distance between two points at the mouse; click keeps it on the plot.
+- Copy a measurement as an ngspice `.meas` line for the netlist.
+- Horizontal cursors: right-click an analog panel, then drag the line.
+- Table of values under the waves: each signal at A and B, slope, minimum, maximum, average and RMS.
+- Calculator for DC and AC analyses, in `rsvsim calc`, `rsvsim plot`, the window and MCP: bandwidth, unity-gain
+  frequency, phase and gain margin, switching point, gain, output swing, noise margins, and formulas such as
+  `v(out)/v(in)`. In the window the results are marked on the curves.
+- `rsvsim calc --analysis tran|dc|ac` picks the analysis of a raw file.
+- Compare analog results: `rsvsim wave diff` reads raw and CSV files too, with `--tol 1%` or `10mV` and `--time-tol`,
+  and compares runs with different time steps. The window has the same tolerance in the Analysis panel.
+- `rsvsim wave export` writes signals as a CSV table or as ngspice PWL sources; so does File > Export in the window.
+- Spectrum of a signal: `rsvsim wave spectrum`, the Spectrum panel in the window, `thd()`, `snr()`, `sndr()`, `sfdr()`
+  and `enob()` in the calculator. Reads converter data at a clock's edges, and saves plots, tables and raw files.
+- Eye diagram and jitter: `rsvsim wave eye`, the Eye panel in the window, and `jitter()`, `jitterpp()`, `pjitter()`,
+  `ccjitter()`, `eyeh()` and `eyew()` in the calculator.
+- `rsvsim sweep` runs an ngspice circuit for many values of a parameter, part, size, temperature or corner, and
+  gives the measurements of every run as a table, CSV, plot or raw file.
+- Your own functions in formulas: `rsvsim calc --define "vov(g, s) = v(g) - v(s) - 0.45"`, or My functions in the
+  window's Calculator.
+- Bus to analog and back: `dac()`, `adc()`, `logic()`, `bus()` and `sample()` in the calculator, and Convert in the
+  window's right-click menu.
+- One signal over another: `rsvsim plot --vs`, the X-Y panel, and Use as X axis for DC and AC analyses.
+- Curves of a DC analysis with several outer sweeps are named by all of them.
+- PNG plots have their text on Linux without Arial.
+- Dense analog waves are drawn with an even line; rising edges looked thick.
+- `rsvsim wave meas CIRCUIT RESULT` runs a netlist's `.meas` lines on a saved result.
+- `rsvsim init --rc` also creates a `.rsvsimrc` for the project, with every setting commented out.
+
 ## 0.1.14
 
 - `rsvsim debug` and `debug --gui` work with Docker (`--backend docker`, or `build.backend = docker`).

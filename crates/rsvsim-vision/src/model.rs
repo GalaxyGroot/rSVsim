@@ -5,15 +5,19 @@
 //! markers from a simulation log.
 
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
+    rc::Rc,
 };
 
 use crate::window::{NameWidths, PerWindow};
 use rsvsim_wave::{
     Sig, Source, Val, Zs,
     analysis::{self, Level, Marker},
+    compare::{self, Tolerance},
     expr::{Answer, Derived, Num},
+    meter::{self, Meter, Reading, Shape, Stats},
     plot::{self, Style, radix_text, resolve_style},
     resolve_name,
 };
@@ -292,6 +296,38 @@ impl Plots {
     }
 }
 
+/// A horizontal cursor: a line at a value of a signal's scale.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LevelLine {
+    pub signal: String,
+    pub value: f64,
+}
+
+/// What the table's minimum, maximum, average and RMS are of.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Range {
+    #[default]
+    Visible,
+    Cursors,
+    Whole,
+}
+
+impl Range {
+    pub const ALL: [(Range, &'static str, &'static str); 3] = [
+        (
+            Range::Visible,
+            "Visible part",
+            "Minimum, maximum, average and RMS of what the window shows",
+        ),
+        (Range::Cursors, "A to B", "Between the cursors"),
+        (Range::Whole, "Whole run", "The whole run"),
+    ];
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 /// What a session file holds.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Session {
@@ -306,6 +342,11 @@ pub struct Session {
     /// A second file to compare with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compare: Option<PathBuf>,
+    /// How far its values and edges may be off.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tolerance: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub time_tolerance: String,
     /// A simulation log to show as markers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<PathBuf>,
@@ -323,8 +364,17 @@ pub struct Session {
     /// cursors and `plots`).
     #[serde(default, rename = "window", skip_serializing_if = "Vec::is_empty")]
     pub panes: Vec<Pane>,
+    /// The table of values is open.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub values: bool,
     #[serde(default, rename = "lane")]
     pub lanes: Vec<LaneCfg>,
+    /// Measurements on the waves.
+    #[serde(default, rename = "meter", skip_serializing_if = "Vec::is_empty")]
+    pub meters: Vec<Meter>,
+    /// Horizontal cursors.
+    #[serde(default, rename = "level", skip_serializing_if = "Vec::is_empty")]
+    pub levels: Vec<LevelLine>,
 }
 
 /// A window's zoom, cursors and way of drawing in a session.
@@ -360,6 +410,8 @@ pub struct Compare {
     pub sigs: HashMap<String, Sig>,
     /// Where A and B differ, per lane name.
     pub diffs: HashMap<String, Vec<(Zs, Zs)>>,
+    /// Where an analog lane is furthest off, and by how much.
+    worst: HashMap<String, (Zs, f64)>,
     /// Lane names B has no counterpart for.
     pub missing: Vec<String>,
 }
@@ -401,6 +453,9 @@ pub fn session_path(trace: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
+/// Statistics and the range they are of.
+type StatsOf = (Zs, Zs, Option<Stats>);
+
 /// The whole viewer state.
 pub struct Model {
     pub source: Source,
@@ -424,6 +479,9 @@ pub struct Model {
     /// Glitches found per lane name.
     pub glitches: HashMap<String, Vec<(Zs, Zs)>>,
     pub compare: Option<Compare>,
+    tol: Tolerance,
+    /// As typed: values, edges.
+    pub tol_text: (String, String),
     pub markers: Vec<Marker>,
     pub log_path: Option<PathBuf>,
     /// How many windows share the waveform area (and the time axis).
@@ -437,6 +495,15 @@ pub struct Model {
     pub marked: Vec<String>,
     /// Of the windows' name columns.
     pub name_widths: NameWidths,
+    pub meters: Vec<Meter>,
+    pub levels: Vec<LevelLine>,
+    /// The table of values is open, and what it covers.
+    pub values: bool,
+    pub range: Range,
+    /// Each signal's levels and edges, once a measurement needed them.
+    shapes: RefCell<HashMap<String, Rc<Result<Shape, String>>>>,
+    /// Each signal's last statistics and their range.
+    stats: RefCell<HashMap<String, StatsOf>>,
 }
 
 impl Model {
@@ -459,6 +526,8 @@ impl Model {
             csv_unit: 1_000_000_000_000,
             glitches: HashMap::new(),
             compare: None,
+            tol: Tolerance::default(),
+            tol_text: Default::default(),
             markers: Vec::new(),
             log_path: None,
             windows: 1,
@@ -467,6 +536,12 @@ impl Model {
             units: HashMap::new(),
             marked: Vec::new(),
             name_widths: NameWidths::default(),
+            meters: Vec::new(),
+            levels: Vec::new(),
+            values: false,
+            range: Range::default(),
+            shapes: RefCell::default(),
+            stats: RefCell::default(),
             source,
         }
     }
@@ -509,7 +584,157 @@ impl Model {
             }
         }
         self.glitches.clear();
+        self.forget();
         self.sync_compare();
+    }
+
+    /// The signals changed: measure them again.
+    fn forget(&self) {
+        self.shapes.borrow_mut().clear();
+        self.stats.borrow_mut().clear();
+    }
+
+    /// A signal's levels and edges.
+    pub fn shape(&self, name: &str) -> Rc<Result<Shape, String>> {
+        if let Some(s) = self.shapes.borrow().get(name) {
+            return s.clone();
+        }
+        let s = Rc::new(match self.sigs.get(name) {
+            Some(sig) => Shape::new(sig, self.end),
+            None => Err(format!("`{name}` is not shown")),
+        });
+        // a signal that is not there (yet) is asked for again
+        if self.sigs.contains_key(name) {
+            self.shapes.borrow_mut().insert(name.into(), s.clone());
+        }
+        s
+    }
+
+    fn sig(&self, name: &str) -> Result<&Sig, String> {
+        self.sigs
+            .get(name)
+            .ok_or_else(|| format!("`{name}` is not shown"))
+    }
+
+    /// The result of a measurement.
+    pub fn reading(&self, m: &Meter) -> Result<Reading, String> {
+        let sig = self.sig(&m.signal)?;
+        let unit = self.unit(&m.signal);
+        let at = m.at.max(0.0) as Zs;
+        if let Some(to) = m.to {
+            let name = m.other.as_ref().unwrap_or(&m.signal);
+            let to = to.max(0.0) as Zs;
+            return meter::between(
+                (sig, unit, at),
+                (self.sig(name)?, self.unit(name), to),
+            );
+        }
+        let shape = self.shape(&m.signal);
+        let shape = shape.as_ref().as_ref().map_err(String::clone)?;
+        meter::read(m.kind, sig, shape, unit, at)
+    }
+
+    /// Measurement `k` as ngspice `.meas` lines.
+    pub fn meas(&self, k: usize) -> Result<String, String> {
+        let m = self.meters.get(k).ok_or("no such measurement")?;
+        let other = m.other.as_ref().unwrap_or(&m.signal);
+        if let Some(l) = self.lanes.iter().find(|l| {
+            l.expr.is_some() && (l.name == m.signal || l.name == *other)
+        }) {
+            return Err(format!(
+                "`{}` is a formula, which ngspice does not know",
+                l.name
+            ));
+        }
+        let r = self.reading(m)?;
+        let (a, b) = (self.shape(&m.signal), self.shape(other));
+        let shape = |s: &Rc<Result<Shape, String>>| match s.as_ref() {
+            Ok(s) => s.clone(),
+            // flat: two points still work
+            Err(_) => Shape {
+                low: 0.0,
+                high: 0.0,
+                edges: Vec::new(),
+                bus: false,
+            },
+        };
+        meter::spice(
+            m,
+            &r,
+            (self.sig(&m.signal)?, &shape(&a)),
+            (self.sig(other)?, &shape(&b)),
+            k + 1,
+        )
+    }
+
+    /// The range of the table's statistics.
+    pub fn stats_range(&self) -> (Zs, Zs) {
+        match (self.range, self.cursor_a, self.cursor_b) {
+            (Range::Cursors, Some(a), Some(b)) if a != b => {
+                (a.min(b), a.max(b))
+            }
+            (Range::Whole, ..) => (0, self.end),
+            _ => (
+                self.view.from.max(0.0) as Zs,
+                (self.view.to.max(0.0) as Zs).min(self.end),
+            ),
+        }
+    }
+
+    /// The table's cells of lane `i` after its name: at A, at B, B − A,
+    /// slope at A, minimum, maximum, peak to peak, average, RMS.
+    pub fn values_row(&self, i: usize, from: Zs, to: Zs) -> [String; 9] {
+        let mut row: [String; 9] = std::array::from_fn(|_| "-".to_string());
+        let Some(l) = self.lanes.get(i) else {
+            return row;
+        };
+        let Some(sig) = self.sigs.get(&l.name) else {
+            return row;
+        };
+        let unit = self.unit(&l.name);
+        let num = |v: f64| meter::number(v, unit);
+        let at = |t: Option<Zs>| t.and_then(|t| plot::value_at(sig, t));
+        for (cell, t) in [(0, self.cursor_a), (1, self.cursor_b)] {
+            if let Some(t) = t {
+                row[cell] = self.value_text(i, t);
+            }
+        }
+        if let (Some(a), Some(b)) = (at(self.cursor_a), at(self.cursor_b)) {
+            row[2] = num(b - a);
+        }
+        if let Some(s) = self.cursor_a.and_then(|t| meter::slope_at(sig, t)) {
+            let per = if unit.is_empty() { "1" } else { unit };
+            row[3] = rsvsim_wave::xy::si(s, &format!("{per}/s"));
+        }
+        let old = self.stats.borrow().get(&l.name).copied();
+        let stats = match old {
+            Some((a, b, s)) if (a, b) == (from, to) => s,
+            _ => {
+                let s = Stats::new(sig, from, to).ok();
+                self.stats
+                    .borrow_mut()
+                    .insert(l.name.clone(), (from, to, s));
+                s
+            }
+        };
+        if let Some(s) = stats {
+            row[4] = num(s.min);
+            row[5] = num(s.max);
+            row[6] = num(s.max - s.min);
+            row[7] = num(s.avg);
+            row[8] = num(s.rms);
+        }
+        row
+    }
+
+    /// Measurements and horizontal cursors go with the last lane of their
+    /// signal.
+    fn tidy(&mut self) {
+        let lanes = &self.lanes;
+        let shown = |n: &String| lanes.iter().any(|l| l.name == *n);
+        self.meters
+            .retain(|m| shown(&m.signal) && m.other.as_ref().is_none_or(shown));
+        self.levels.retain(|l| shown(&l.signal));
     }
 
     /// The view of the whole run.
@@ -526,6 +751,12 @@ impl Model {
             }
         }
         v
+    }
+
+    /// The signal or derived lane a user means by `name`.
+    pub fn full_name(&self, name: &str) -> Result<String, String> {
+        let all = self.expr_names();
+        rsvsim_wave::resolve_name(all.iter().map(String::as_str), name)
     }
 
     pub fn load_missing(&mut self, names: &[String]) {
@@ -632,6 +863,7 @@ impl Model {
             });
         }
         self.glitches.remove(name);
+        self.forget();
         self.sync_compare();
         Ok(())
     }
@@ -754,6 +986,7 @@ impl Model {
             names,
             sigs: HashMap::new(),
             diffs: HashMap::new(),
+            worst: HashMap::new(),
             missing: Vec::new(),
         });
         self.sync_compare();
@@ -766,6 +999,7 @@ impl Model {
             return;
         };
         let end = self.end.max(c.source.end());
+        let short = self.end.min(c.source.end());
         c.missing.clear();
         let mut seen = std::collections::HashSet::new();
         for l in &self.lanes {
@@ -793,19 +1027,53 @@ impl Model {
             };
             match (b_sig, self.sigs.get(&l.name)) {
                 (Some(b), Some(a)) => {
-                    c.diffs.insert(
-                        l.name.clone(),
-                        analysis::differences(a, &b, end),
-                    );
+                    let real = a.linear || b.linear;
+                    // continuous signals end with the shorter file
+                    let end = if real { short } else { end };
+                    let d = compare::differences(a, &b, (0, end), &self.tol);
+                    match compare::largest(a, &b, &d).filter(|_| real) {
+                        Some(w) => c.worst.insert(l.name.clone(), w),
+                        None => c.worst.remove(&l.name),
+                    };
+                    c.diffs.insert(l.name.clone(), d);
                     c.sigs.insert(l.name.clone(), b);
                 }
                 _ => {
                     c.diffs.remove(&l.name);
+                    c.worst.remove(&l.name);
                     c.sigs.remove(&l.name);
                     c.missing.push(l.name.clone());
                 }
             }
         }
+    }
+
+    /// How far values (`1%`, `10mV`) and edges (`50ps`) may be off.
+    pub fn set_tolerance(
+        &mut self,
+        values: &str,
+        edges: &str,
+    ) -> Result<(), String> {
+        let time = match edges.trim() {
+            "" => 0,
+            t => rsvsim_wave::parse_time(t, self.source.unit(self.csv_unit))?,
+        };
+        self.tol = Tolerance::parse(values, time)?;
+        self.tol_text = (values.trim().into(), edges.trim().into());
+        self.sync_compare();
+        Ok(())
+    }
+
+    /// The largest difference of each analog lane: name, time, value.
+    pub fn worst(&self) -> impl Iterator<Item = (&str, Zs, f64)> {
+        let mut seen = std::collections::HashSet::new();
+        self.lanes
+            .iter()
+            .filter(move |l| seen.insert(&l.name))
+            .filter_map(|l| {
+                let (t, by) = self.compare.as_ref()?.worst.get(&l.name)?;
+                Some((l.name.as_str(), *t, *by))
+            })
     }
 
     /// The next (previous) start of a difference after (before) `t`, over
@@ -992,6 +1260,7 @@ impl Model {
                 Some(s) if s > i => Some(s - 1),
                 s => s,
             };
+            self.tidy();
         }
     }
 
@@ -1231,6 +1500,7 @@ impl Model {
                 s - gone.count()
             });
         self.lanes.retain(|l| l.window != w);
+        self.tidy();
         for l in self.lanes.iter_mut().filter(|l| l.window > w) {
             l.window -= 1;
         }
@@ -1420,6 +1690,8 @@ impl Model {
             cursor_a: self.cursor_a.map(|t| t as f64),
             cursor_b: self.cursor_b.map(|t| t as f64),
             compare: self.compare.as_ref().map(|c| c.path.clone()),
+            tolerance: self.tol_text.0.clone(),
+            time_tolerance: self.tol_text.1.clone(),
             log: self.log_path.clone(),
             windows: if self.windows > 1 { self.windows } else { 0 },
             active: self.active,
@@ -1430,7 +1702,10 @@ impl Model {
             } else {
                 Vec::new()
             },
+            values: self.values,
             lanes: self.lanes.clone(),
+            meters: self.meters.clone(),
+            levels: self.levels.clone(),
         }
     }
 
@@ -1468,6 +1743,11 @@ impl Model {
                 last.size = l.size;
             }
         }
+        self.values = s.values;
+        self.meters = s.meters.clone();
+        self.levels = s.levels.clone();
+        self.levels.retain(|l| l.value.is_finite());
+        self.tidy();
         let used = self.lanes.iter().map(|l| l.window + 1).max();
         self.windows =
             s.windows.clamp(1, Self::MAX_WINDOWS).max(used.unwrap_or(1));
@@ -1476,6 +1756,9 @@ impl Model {
                 .insert(0, format!("not in this file: {}", missing.join(", ")));
         }
         self.compare = None;
+        if let Err(e) = self.set_tolerance(&s.tolerance, &s.time_tolerance) {
+            problems.push(e);
+        }
         if let Some(p) = &s.compare
             && let Err(e) = self.open_compare(p)
         {
@@ -1587,7 +1870,11 @@ pub fn y_axis(mut lo: f64, mut hi: f64, n: usize) -> (f64, f64, Vec<f64>) {
         let d = (size * 0.1).max(1e-15);
         (lo, hi) = (lo - d, hi + d);
     }
-    let t = rsvsim_wave::xy::nice_ticks(lo, hi, n);
+    // a short axis can have less than two round values: use a finer step
+    let t = (n..n + 10)
+        .map(|n| rsvsim_wave::xy::nice_ticks(lo, hi, n))
+        .find(|t| t.len() > 1)
+        .unwrap_or_default();
     let step = match t[..] {
         [a, b, ..] => b - a,
         _ => (hi - lo) / 2.0,
@@ -1677,6 +1964,32 @@ mod tests {
             path: "t.csv".into(),
             sigs,
         })
+    }
+
+    #[test]
+    fn a_short_axis_has_round_ticks() {
+        let (lo, hi, t) = y_axis(-0.86, 0.999, 3);
+        assert_eq!((lo, hi), (-1.0, 1.0));
+        assert_eq!(t, [-1.0, -0.5, 0.0, 0.5, 1.0]);
+    }
+
+    #[test]
+    fn an_unknown_start_does_not_choose_the_style() {
+        let mut s = Sig {
+            name: "d".into(),
+            changes: vec![
+                (0, Val::Bits("x".into())),
+                (5, Val::Real(0.5)),
+                (9, Val::Real(0.7)),
+            ],
+            linear: false,
+        };
+        assert_eq!(resolve_style(&s, Style::Auto), Style::Analog);
+        s.changes[1].1 = Val::Bits("0101".into());
+        s.changes.truncate(2);
+        assert_eq!(resolve_style(&s, Style::Auto), Style::Hex);
+        s.changes[1].1 = Val::Bits("1".into());
+        assert_eq!(resolve_style(&s, Style::Auto), Style::Digital);
     }
 
     #[test]
@@ -1953,6 +2266,37 @@ mod tests {
         assert_eq!(rows(&m, 0), "bdac");
         m.merge_all(false);
         assert_eq!(rows(&m, 0), "b d a c");
+    }
+
+    #[test]
+    fn analog_runs_compare_with_a_tolerance() {
+        let d = tempfile::tempdir().unwrap();
+        let file = |name: &str, text: &str| {
+            let p = d.path().join(name);
+            std::fs::write(&p, text).unwrap();
+            p
+        };
+        let a = file("a.csv", "time_ns,v(o)\n0,0\n10,1\n40,1\n");
+        let b = file("b.csv", "time_ns,v(o)\n0,0\n4,0.4\n10,1.02\n40,1.02\n");
+        let mut m = Model::new(Source::open(&a, NS).unwrap());
+        m.add(&["v(o)".into()], None);
+        m.open_compare(&b).unwrap();
+        assert_eq!(m.difference_count(), 1);
+        let (name, _, by) = m.worst().next().unwrap();
+        assert_eq!(name, "v(o)");
+        assert!((by - 0.02).abs() < 1e-9);
+        m.set_tolerance("5%", "").unwrap();
+        assert_eq!(m.difference_count(), 0);
+        assert!(m.worst().next().is_none());
+        assert!(m.set_tolerance("x", "").is_err());
+        assert!(m.set_tolerance("5%", "soon").is_err());
+        // kept with the session
+        let s = m.session();
+        assert_eq!(s.tolerance, "5%");
+        m.set_tolerance("", "").unwrap();
+        assert_eq!(m.difference_count(), 1);
+        assert!(m.apply(&s).is_empty());
+        assert_eq!(m.difference_count(), 0);
     }
 
     #[test]

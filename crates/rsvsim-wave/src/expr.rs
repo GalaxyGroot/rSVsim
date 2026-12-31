@@ -23,10 +23,10 @@
 use std::collections::HashMap;
 
 use crate::{
-    Sig, Val, Zs, measure,
+    Sig, Val, Zs, convert, eye, func, measure,
     measure::Wave,
     plot::{unit_of, value_at},
-    resolve_name,
+    resolve_name, spectrum,
 };
 
 /// What a function works on (also its group in the calculator).
@@ -125,8 +125,24 @@ pub const FUNCTIONS: &[Function] = {
         f("cross", (2, 3), R, "x, level[, n]", "time of the first (nth) crossing of a level"),
         f("value", TWO, R, "x, time", "the value at a time, e.g. value(x, 5ns)"),
         f("integ", ONE, R, "x", "area under x"),
+        f("thd", (1, 2), R, "x[, freq]", "total harmonic distortion in %; with the frequency, over whole periods"),
+        f("snr", (1, 2), R, "x[, freq]", "signal to noise in dB, without the harmonics"),
+        f("sndr", (1, 2), R, "x[, freq]", "signal to noise and distortion in dB"),
+        f("sfdr", (1, 2), R, "x[, freq]", "the tone to the largest other line of the spectrum, in dB"),
+        f("enob", (1, 2), R, "x[, freq]", "effective number of bits, from sndr"),
+        f("jitter", (1, 2), R, "x[, rate]", "RMS jitter of the edges against an even clock; rate: bits per second, or the time of a bit"),
+        f("jitterpp", (1, 2), R, "x[, rate]", "the same, peak to peak"),
+        f("pjitter", ONE, R, "clock", "RMS jitter of a clock's period"),
+        f("ccjitter", ONE, R, "clock", "RMS jitter from one period of a clock to the next"),
+        f("eyeh", (1, 2), R, "x[, rate]", "height of the eye diagram's opening"),
+        f("eyew", (1, 2), R, "x[, rate]", "width of the eye diagram's opening"),
         f("deriv", ONE, S, "x", "slope of an analog signal"),
         f("iinteg", ONE, S, "x", "running integral"),
+        f("dac", (1, 3), S, "bus[, lo, hi]", "a bus as an analog signal: all zeros is lo (0), all ones is hi (1)"),
+        f("adc", (4, 4), S, "x, bits, lo, hi", "an analog signal as a bus of this many bits"),
+        f("logic", (1, 2), S, "x[, level]", "an analog signal as 0 and 1; level: the middle"),
+        f("bus", (1, 128), S, "msb, ..., lsb", "signals joined to a bus, analog ones too"),
+        f("sample", TWO, S, "x, clock", "the value at each rising edge of a clock, held"),
         f("clip", (3, 3), S, "x, from, to", "only this time range, e.g. clip(x, 1us, 3us)"),
     ]
 };
@@ -929,9 +945,10 @@ impl Derived {
         names: &[String],
         vars: &HashMap<String, Num>,
     ) -> Result<Self, String> {
+        let expanded = func::expand(text)?;
         let mut p = Parser {
-            s: text.as_bytes(),
-            text,
+            s: expanded.as_bytes(),
+            text: &expanded,
             i: 0,
             names: Vec::new(),
         };
@@ -1070,7 +1087,7 @@ impl Num {
         match (self, unit) {
             (Num::Int(v), "") => v.to_string(),
             (_, "") => digits(self.f64()),
-            (_, "%" | "dB" | "°") => {
+            (_, "%" | "dB" | "°" | "bits") => {
                 format!("{} {unit}", digits6(self.f64()))
             }
             _ => crate::xy::si6(self.f64(), unit),
@@ -1334,6 +1351,47 @@ impl Scope<'_> {
                 .ok_or("the signal has no known value at this time")?;
             return Ok((v, unit));
         }
+        if matches!(
+            f,
+            "jitter" | "jitterpp" | "pjitter" | "ccjitter" | "eyeh" | "eyew"
+        ) {
+            let rate = args.get(1).map(|a| self.number(f, a)).transpose()?;
+            let o = eye::Options {
+                bit: rate.map(eye::bit_time).transpose()?,
+                level: None,
+            };
+            let e = eye::of_signal(&sig, None, (from, to), &o)?;
+            let clock = || {
+                e.clock.as_ref().ok_or(
+                    "the signal is not a clock: it needs an edge every half \
+                     period",
+                )
+            };
+            return Ok(match f {
+                "jitter" => (e.rms, "s".into()),
+                "jitterpp" => (e.pp, "s".into()),
+                "pjitter" => (clock()?.rms, "s".into()),
+                "ccjitter" => (clock()?.cycle_rms, "s".into()),
+                "eyeh" => (e.opening()?.height, unit),
+                _ => (e.width(), "s".into()),
+            });
+        }
+        if matches!(f, "thd" | "snr" | "sndr" | "sfdr" | "enob") {
+            let freq = args.get(1).map(|a| self.number(f, a)).transpose()?;
+            let o = spectrum::Options {
+                freq,
+                ..Default::default()
+            };
+            let r = spectrum::of_signal(&sig, (from, to), &o)?.reading?;
+            let (v, unit) = match f {
+                "thd" => (100.0 * r.thd, "%"),
+                "snr" => (r.snr, "dB"),
+                "sndr" => (r.sndr, "dB"),
+                "sfdr" => (r.sfdr, "dB"),
+                _ => (r.enob, "bits"),
+            };
+            return Ok((v, unit.into()));
+        }
         let w = Wave::new(&sig, from, to)?;
         let levels = match (f, args.len()) {
             ("rise" | "fall", 3) => {
@@ -1376,7 +1434,7 @@ impl Scope<'_> {
         })
     }
 
-    /// `deriv`, `iinteg`, `clip`.
+    /// The functions that make a signal.
     fn signal(
         &mut self,
         f: &str,
@@ -1385,6 +1443,40 @@ impl Scope<'_> {
         let (sig, unit) = self.argument(f, &args[0])?;
         let name = format!("{f}#{}", self.made.len()); // `#`: never typed
         let (sig, unit) = match f {
+            "dac" => {
+                let (lo, hi) = match args {
+                    [_, lo, hi] => (self.number(f, lo)?, self.number(f, hi)?),
+                    [_] => (0.0, 1.0),
+                    _ => {
+                        return Err(
+                            "dac() needs both ends: dac(q, 0, 1.8)".into()
+                        );
+                    }
+                };
+                (convert::dac(&sig, lo, hi, &name)?, "V".into())
+            }
+            "adc" => {
+                let bits = self.number(f, &args[1])?;
+                let ends =
+                    (self.number(f, &args[2])?, self.number(f, &args[3])?);
+                (convert::adc(&sig, bits, ends, &name)?, String::new())
+            }
+            "logic" => {
+                let level =
+                    args.get(1).map(|a| self.number(f, a)).transpose()?;
+                (convert::logic(&sig, level, &name)?, String::new())
+            }
+            "bus" => {
+                let mut all = vec![sig];
+                for a in &args[1..] {
+                    all.push(self.argument(f, a)?.0);
+                }
+                (convert::bus(&all, &name)?, String::new())
+            }
+            "sample" => {
+                let clock = self.argument(f, &args[1])?.0;
+                (convert::sample(&sig, &clock, &name)?, unit)
+            }
             "deriv" => {
                 (measure::derivative(&sig, &name)?, unit_bin("/", &unit, "s"))
             }

@@ -8,6 +8,7 @@ mod config;
 mod debug;
 mod doctor;
 mod example;
+mod eye;
 mod help;
 mod init;
 mod install;
@@ -18,7 +19,9 @@ mod render;
 mod rusttest;
 mod setup;
 mod sim;
+mod spectrum;
 mod spice;
+mod sweep;
 mod testsv;
 mod toolchain;
 mod wave;
@@ -40,9 +43,12 @@ fn main() -> ExitCode {
         json,
         verbose: cli.verbose,
     };
+    for p in rsvsim_wave::func::load() {
+        eprintln!("note: {p}");
+    }
     let result = match &cli.command {
         Command::Doctor { choose } => doctor::run(json, *choose),
-        Command::Init { force } => init::run(json, *force),
+        Command::Init { force, rc } => init::run(json, *force, *rc),
         Command::Lint {
             design,
             watch,
@@ -121,6 +127,8 @@ fn main() -> ExitCode {
                     ignore,
                     show,
                     open,
+                    tol,
+                    time_tol,
                     window,
                 }),
         } => wave::diff(
@@ -132,9 +140,106 @@ fn main() -> ExitCode {
                 ignore,
                 show: *show,
                 open: *open,
+                tol,
+                time_tol: time_tol.as_deref(),
                 window,
             },
         ),
+        Command::Wave {
+            action:
+                Some(WaveAction::Export {
+                    signals,
+                    file,
+                    output,
+                    analysis,
+                    exprs,
+                    time_unit,
+                    step,
+                    high,
+                    low,
+                    edge,
+                    window,
+                }),
+        } => wave::export(
+            g,
+            wave::ExportOpts {
+                signals,
+                file: file.as_deref(),
+                output: output.as_deref(),
+                analysis: analysis.as_deref(),
+                exprs,
+                time_unit,
+                step: step.as_deref(),
+                levels: [low.as_deref(), high.as_deref()],
+                edge: edge.as_deref(),
+                window,
+            },
+        ),
+        Command::Wave {
+            action:
+                Some(WaveAction::Eye {
+                    signals,
+                    file,
+                    rate,
+                    clock,
+                    level,
+                    output,
+                    exprs,
+                    time_unit,
+                    range,
+                }),
+        } => eye::eye(
+            g,
+            rate.as_deref().unwrap_or_default(),
+            level.as_deref().unwrap_or_default(),
+            &wave::Wanted {
+                signals,
+                file: file.as_deref(),
+                clock: clock.as_deref(),
+                output: output.as_deref(),
+                exprs,
+                time_unit,
+                range,
+            },
+        ),
+        Command::Wave {
+            action:
+                Some(WaveAction::Spectrum {
+                    signals,
+                    file,
+                    freq,
+                    clock,
+                    points,
+                    window,
+                    harmonics,
+                    band,
+                    output,
+                    log,
+                    exprs,
+                    time_unit,
+                    range,
+                }),
+        } => spectrum::spectrum(
+            g,
+            spectrum::Opts {
+                signals,
+                file: file.as_deref(),
+                freq: freq.as_deref(),
+                clock: clock.as_deref(),
+                points: *points,
+                window: window.as_deref(),
+                harmonics: *harmonics,
+                band: band.as_deref(),
+                output: output.as_deref(),
+                log: *log,
+                exprs,
+                time_unit,
+                range,
+            },
+        ),
+        Command::Wave {
+            action: Some(WaveAction::Meas { circuit, results }),
+        } => wave::meas(g, circuit, results),
         Command::Setup {
             yes,
             cxx,
@@ -202,6 +307,30 @@ fn main() -> ExitCode {
                 vision: *vision,
             },
         ),
+        Command::Sweep {
+            circuit,
+            params,
+            measures,
+            analysis,
+            output,
+            keep,
+            jobs,
+            backend,
+            vision,
+        } => sweep::run(
+            g,
+            sweep::Opts {
+                circuit,
+                params,
+                measures,
+                analysis: analysis.as_deref(),
+                output: output.as_deref(),
+                keep: keep.as_deref(),
+                jobs: *jobs,
+                backend: *backend,
+                vision: *vision,
+            },
+        ),
         Command::Vision {
             file,
             add,
@@ -211,6 +340,8 @@ fn main() -> ExitCode {
             screenshot,
             exprs,
             compare,
+            tol,
+            time_tol,
             log,
             analysis,
             mcp_serve,
@@ -225,6 +356,8 @@ fn main() -> ExitCode {
                 screenshot: screenshot.as_deref(),
                 exprs,
                 compare: compare.as_deref(),
+                tol,
+                time_tol,
                 log: log.as_deref(),
                 analysis: analysis.as_deref(),
                 mcp_serve: *mcp_serve,
@@ -234,7 +367,10 @@ fn main() -> ExitCode {
             args,
             file,
             time_unit,
+            analysis,
             functions,
+            define,
+            undefine,
             window,
         } => calc::calc(
             g,
@@ -242,7 +378,10 @@ fn main() -> ExitCode {
                 args,
                 file: file.as_deref(),
                 time_unit,
+                analysis: analysis.as_deref(),
                 list: *functions,
+                define,
+                undefine,
                 window,
             },
         ),
@@ -255,6 +394,7 @@ fn main() -> ExitCode {
             time_unit,
             analysis,
             exprs,
+            versus,
             open,
             window,
         } => wave::plot(
@@ -268,6 +408,7 @@ fn main() -> ExitCode {
                 time_unit,
                 analysis: analysis.as_deref(),
                 exprs,
+                versus: versus.as_deref(),
                 open: *open,
                 window,
             },

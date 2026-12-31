@@ -53,6 +53,7 @@ pub struct Calculator {
     kind: Kind,
     /// The formula was just calculated: the next signal starts a new one.
     done: bool,
+    own: crate::functions::MyFunctions,
     /// Put the text cursor here (in characters) and focus the field.
     caret: Option<usize>,
 }
@@ -69,6 +70,7 @@ impl Default for Calculator {
             between: false,
             kind: Kind::Measure,
             done: false,
+            own: Default::default(),
             caret: None,
         }
     }
@@ -183,7 +185,10 @@ impl Calculator {
         self.text.replace_range(i..j, &format!("{f}({inner})"));
         // before the `)`, to go on with more arguments
         let one = rsvsim_wave::expr::function(f)
-            .is_some_and(|f| !f.args.contains(','));
+            .is_some_and(|f| !f.args.contains(','))
+            || rsvsim_wave::func::list()
+                .iter()
+                .any(|o| o.name == f && o.args.len() == 1);
         let end = i + f.len() + 1 + inner.len();
         let end = if one && !inner.is_empty() {
             end + 1
@@ -391,6 +396,9 @@ impl Calculator {
                 }
             }
         });
+        if let Some(f) = self.own.ui(ui) {
+            self.insert_function(&f, marked);
+        }
         ui.separator();
         ui.horizontal(|ui| {
             ui.label("Results");

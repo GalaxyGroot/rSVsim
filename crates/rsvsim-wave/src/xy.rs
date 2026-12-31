@@ -26,7 +26,19 @@ pub enum Part {
 }
 
 impl Part {
-    fn suffix(self) -> &'static str {
+    /// The view after a `:`.
+    fn parse(text: &str) -> Option<Part> {
+        Some(match text.to_ascii_lowercase().as_str() {
+            "re" | "real" => Part::Real,
+            "im" | "imag" => Part::Imag,
+            "mag" | "abs" => Part::Mag,
+            "db" => Part::Db,
+            "phase" | "ph" | "deg" => Part::Phase,
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn suffix(self) -> &'static str {
         match self {
             Part::Real => "real",
             Part::Imag => "imag",
@@ -168,7 +180,7 @@ pub fn parse_si(text: &str) -> Result<f64, String> {
     Ok(n * scale)
 }
 
-fn unwrap_deg(v: &mut [f64]) {
+pub(crate) fn unwrap_deg(v: &mut [f64]) {
     for i in 1..v.len() {
         let d = v[i] - v[i - 1];
         let k = (d / 360.0).round();
@@ -177,6 +189,9 @@ fn unwrap_deg(v: &mut [f64]) {
         }
     }
 }
+
+/// A vector's shown name, points and unit.
+type Named = (String, Vec<(f64, f64)>, String);
 
 impl XyPlot {
     pub fn from_raw(p: &RawPlot) -> Self {
@@ -262,10 +277,9 @@ impl XyPlot {
         }
         let mut order: Vec<usize> = (0..names.len()).collect();
         order.sort_by_key(|k| !kinds[*k].eq_ignore_ascii_case("voltage"));
-        for k in order {
+        let constant = |k: usize| -> Option<Vec<f64>> {
             let v = &re[k];
-            let consts: Option<Vec<f64>> = segs
-                .iter()
+            segs.iter()
                 .map(|(a, b)| {
                     let s = &v[*a..*b];
                     let (lo, hi) = s.iter().fold(
@@ -275,20 +289,108 @@ impl XyPlot {
                     (hi - lo <= 1e-9 * hi.abs().max(lo.abs()).max(1e-12))
                         .then_some(s[0])
                 })
-                .collect();
-            if let Some(c) = consts
+                .collect()
+        };
+        for k in order.iter().copied() {
+            if let Some(c) = constant(k)
                 && c.windows(2).all(|w| (w[0] - w[1]).abs() > 1e-12)
             {
-                let unit = unit_of(&kinds[k]);
-                return c
-                    .iter()
-                    .map(|v| Some(format!("{}={}", names[k], si(*v, unit))))
-                    .collect();
+                let show = |k: usize, v: &[f64]| -> Vec<String> {
+                    let unit = unit_of(&kinds[k]);
+                    v.iter()
+                        .map(|v| format!("{}={}", names[k], si(*v, unit)))
+                        .collect()
+                };
+                let mut labels = show(k, &c);
+                // several outer sweeps: name them all
+                for other in order.iter().filter(|o| **o != k) {
+                    let unique: std::collections::HashSet<&String> =
+                        labels.iter().collect();
+                    if unique.len() == labels.len() {
+                        break;
+                    }
+                    if let Some(v) = constant(*other)
+                        && v.iter().any(|x| (x - v[0]).abs() > 1e-12)
+                    {
+                        for (l, m) in labels.iter_mut().zip(show(*other, &v)) {
+                            *l = format!("{l}, {m}");
+                        }
+                    }
+                }
+                return labels.into_iter().map(Some).collect();
             }
         }
         (0..segs.len())
             .map(|i| Some(format!("#{}", i + 1)))
             .collect()
+    }
+
+    /// `ys` over `x` instead of time: points of [`crate::convert::versus`].
+    pub fn over(
+        title: String,
+        (x_name, x_unit): (&str, &str),
+        x: Vec<f64>,
+        ys: Vec<(String, String, Vec<f64>)>,
+    ) -> XyPlot {
+        let kind = |u: &str| {
+            match u {
+                "V" => "voltage",
+                "A" => "current",
+                "Hz" => "frequency",
+                "s" => "time",
+                _ => "",
+            }
+            .to_string()
+        };
+        XyPlot {
+            title,
+            analysis: "X-Y plot".into(),
+            about: String::new(),
+            x_name: x_name.into(),
+            x_unit: x_unit.into(),
+            log_x: false,
+            complex: false,
+            names: ys.iter().map(|y| y.0.clone()).collect(),
+            kinds: ys.iter().map(|y| kind(&y.1)).collect(),
+            segments: vec![(0, x.len())],
+            labels: vec![None],
+            x,
+            re: ys.into_iter().map(|y| y.2).collect(),
+            im: Vec::new(),
+        }
+    }
+
+    /// The same analysis with a vector or formula as the x axis.
+    pub fn versus(&self, spec: &str) -> Result<XyPlot, String> {
+        let s = self.series(spec)?;
+        let mut p = self.clone();
+        p.x = s
+            .curves
+            .iter()
+            .flat_map(|c| c.points.iter().map(|p| p.1))
+            .collect();
+        if p.x.len() != self.x.len() {
+            return Err(format!("`{spec}` can't be the x axis"));
+        }
+        // the old x axis stays: as a vector
+        if self.find(&self.x_name).is_none() && !self.complex {
+            p.names.push(self.x_name.clone());
+            p.kinds.push(
+                match self.x_unit.as_str() {
+                    "V" => "voltage",
+                    "A" => "current",
+                    "Hz" => "frequency",
+                    "s" => "time",
+                    _ => "",
+                }
+                .into(),
+            );
+            p.re.push(self.x.clone());
+        }
+        p.x_name = s.name;
+        p.x_unit = s.unit;
+        p.log_x = false;
+        Ok(p)
     }
 
     /// The vectors (not the swept one), as ngspice shows them.
@@ -308,23 +410,85 @@ impl XyPlot {
             })
     }
 
-    /// `v(out)`, `v(out):phase`, `vdb(out)`, `ph(v(out))`, `out`.
+    /// The x values and the label of each curve.
+    pub(crate) fn curves(
+        &self,
+    ) -> impl Iterator<Item = (&[f64], Option<&String>)> {
+        self.segments
+            .iter()
+            .zip(&self.labels)
+            .map(|((a, b), l)| (&self.x[*a..*b], l.as_ref()))
+    }
+
+    /// A vector's name, its complex values on one curve, and its unit.
+    pub(crate) fn vector(&self, name: &str, curve: usize) -> Option<Named> {
+        let k = self.find(name)?;
+        let (a, b) = *self.segments.get(curve)?;
+        let im = self.im.get(k);
+        let y = (a..b)
+            .map(|i| (self.re[k][i], im.map_or(0.0, |v| v[i])))
+            .collect();
+        Some((self.names[k].clone(), y, unit_of(&self.kinds[k]).into()))
+    }
+
+    /// How many curves there are, and the name of each.
+    pub fn curve_labels(&self) -> &[Option<String>] {
+        &self.labels
+    }
+
+    /// The points of curve `k` as ngspice's `.meas` reads them: the real
+    /// part of a plain `v(out)`, and phases in radians.
+    pub fn meas_points(
+        &self,
+        name: &str,
+        k: usize,
+    ) -> Result<Vec<(f64, f64)>, String> {
+        let plain = self.complex && self.find(name).is_some();
+        let s = if plain {
+            self.vector_series(&format!("{name}:re"))?
+        } else {
+            self.vector_series(name)?
+        };
+        let c = s.curves.into_iter().nth(k).ok_or("no such curve")?;
+        let mut points = c.points;
+        if s.unit == "deg" {
+            for p in &mut points {
+                p.1 = p.1.to_radians();
+            }
+        }
+        Ok(points)
+    }
+
+    /// A vector or a view of it ([`XyPlot::vector_series`]), or a formula:
+    /// `v(out)/v(in)`, `v(out)/v(in):phase`, `deriv(v(out))`.
     pub fn series(&self, spec: &str) -> Result<Series, String> {
+        let spec = spec.trim();
+        let vector = match self.vector_series(spec) {
+            Ok(s) => return Ok(s),
+            Err(e) => e,
+        };
+        let (text, part) = match spec.rsplit_once(':') {
+            Some((t, p)) => (t, Part::parse(p)),
+            None => (spec, None),
+        };
+        let text = if part.is_some() { text } else { spec };
+        // a name that is not there, rather than a wrong formula
+        let formula = text.contains(['+', '-', '*', '/', ','])
+            || text.matches('(').count() > 1;
+        crate::sweep::series(self, text, part)
+            .map_err(|e| if formula { e } else { vector })
+    }
+
+    /// `v(out)`, `v(out):phase`, `vdb(out)`, `ph(v(out))`, `out`.
+    pub(crate) fn vector_series(&self, spec: &str) -> Result<Series, String> {
         let spec = spec.trim();
         let (mut name, mut part) = match spec.rsplit_once(':') {
             Some((n, p)) => {
-                let part = match p.to_ascii_lowercase().as_str() {
-                    "re" | "real" => Part::Real,
-                    "im" | "imag" => Part::Imag,
-                    "mag" | "abs" => Part::Mag,
-                    "db" => Part::Db,
-                    "phase" | "ph" | "deg" => Part::Phase,
-                    other => {
-                        return Err(format!(
-                            "`{spec}`: unknown view `{other}`; use :db, :mag, :phase, :re or :im"
-                        ));
-                    }
-                };
+                let part = Part::parse(p).ok_or_else(|| {
+                    format!(
+                        "`{spec}`: unknown view `{p}`; use :db, :mag, :phase, :re or :im"
+                    )
+                })?;
                 (n.to_string(), Some(part))
             }
             None => (spec.to_string(), None),
@@ -678,7 +842,7 @@ pub fn svg(plot: &XyPlot, series: &[Series], o: &XyOptions) -> String {
             let mut d = String::new();
             let mut pen = false;
             for (x, y) in &c.points {
-                if !y.is_finite() || *x < ax.lo || *x > ax.hi {
+                if !y.is_finite() || !(ax.lo..=ax.hi).contains(x) {
                     pen = false;
                     continue;
                 }
@@ -815,7 +979,7 @@ pub fn html(plot: &XyPlot, series: &[Series], o: &XyOptions) -> String {
                 json_str(c.label.as_deref().unwrap_or("")),
                 c.points
                     .iter()
-                    .filter(|p| p.1.is_finite())
+                    .filter(|p| p.0.is_finite() && p.1.is_finite())
                     .map(|(x, y)| format!("[{x:e},{y:e}]"))
                     .collect::<Vec<_>>()
                     .join(",")
@@ -905,6 +1069,57 @@ pub fn pick<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// v(d) from 0 to 2 for each v(g) and temp.
+    fn family() -> XyPlot {
+        let mut points = Vec::new();
+        for (g, t) in [(1.0, 0.0), (2.0, 0.0), (1.0, 9.0), (2.0, 9.0)] {
+            for d in 0..3 {
+                let d = f64::from(d);
+                points.push(vec![d, g, t, g * d + t]);
+            }
+        }
+        let v = |n: &str, k: &str| (n.to_string(), k.to_string());
+        XyPlot::from_raw(&RawPlot {
+            title: "t".into(),
+            date: String::new(),
+            name: "DC transfer characteristic".into(),
+            complex: false,
+            vars: vec![
+                v("v(d)", "voltage"),
+                v("v(g)", "voltage"),
+                v("temp", "notype"),
+                v("i(vd)", "current"),
+            ],
+            points,
+            imag: Vec::new(),
+        })
+    }
+
+    #[test]
+    fn curves_of_two_sweeps_have_their_own_names() {
+        let l = family().curve_labels().to_vec();
+        assert_eq!(l[0].as_deref(), Some("v(g)=1 V, temp=0"));
+        assert_eq!(l[3].as_deref(), Some("v(g)=2 V, temp=9"));
+    }
+
+    #[test]
+    fn a_vector_can_be_the_x_axis() {
+        let p = family().versus("i(vd)").unwrap();
+        assert_eq!((p.x_name.as_str(), p.x_unit.as_str()), ("i(vd)", "A"));
+        let s = p.series("v(d)").unwrap();
+        assert_eq!(s.curves.len(), 4);
+        assert_eq!(s.curves[1].points, [(0.0, 0.0), (2.0, 1.0), (4.0, 2.0)]);
+        assert!(family().versus("v(none)").is_err());
+        let opts = XyOptions {
+            width: 600,
+            title: None,
+            x_range: None,
+            log_x: None,
+            cursors: Vec::new(),
+        };
+        assert!(svg(&p, &[s], &opts).contains("i(vd)"));
+    }
 
     /// A first-order RC low-pass (R = 1k, C = 1n), as ngspice would write it:
     /// complex, frequency 1 Hz..10 MHz, 10 points per decade.

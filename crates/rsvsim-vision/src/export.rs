@@ -7,7 +7,7 @@ use std::{path::Path, sync::OnceLock};
 use eframe::egui::{self, RichText};
 
 use crate::theme::p;
-use rsvsim_wave::vector::Sheet;
+use rsvsim_wave::{data, vector::Sheet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Format {
@@ -16,16 +16,30 @@ pub enum Format {
     Eps,
     Ps,
     Png,
+    /// The numbers, not a picture.
+    Csv,
+    Pwl,
 }
 
 impl Format {
-    pub const ALL: [Format; 5] = [
+    pub const ALL: [Format; 7] = [
         Format::Pdf,
         Format::Svg,
         Format::Eps,
         Format::Ps,
         Format::Png,
+        Format::Csv,
+        Format::Pwl,
     ];
+
+    /// For the formats that hold numbers.
+    fn numbers(self) -> Option<data::Format> {
+        match self {
+            Format::Csv => Some(data::Format::Csv),
+            Format::Pwl => Some(data::Format::Pwl),
+            _ => None,
+        }
+    }
 
     /// Whether the file can be a sheet of paper.
     fn has_page(self) -> bool {
@@ -39,6 +53,8 @@ impl Format {
             Format::Eps => "eps",
             Format::Ps => "ps",
             Format::Png => "png",
+            Format::Csv => "csv",
+            Format::Pwl => "pwl",
         }
     }
 
@@ -49,6 +65,8 @@ impl Format {
             Format::Eps => "EPS",
             Format::Ps => "PS",
             Format::Png => "PNG",
+            Format::Csv => "CSV",
+            Format::Pwl => "PWL",
         }
     }
 
@@ -59,6 +77,10 @@ impl Format {
             Format::Eps => "vector; a picture for LaTeX",
             Format::Ps => "vector; a page to print",
             Format::Png => "picture (2× resolution)",
+            Format::Csv => "the numbers as a table",
+            Format::Pwl => {
+                "ngspice sources that play the waves back (.include)"
+            }
         }
     }
 }
@@ -100,6 +122,30 @@ pub struct Opts {
     pub title: String,
     /// Draw cursors A and B (and their distance in the header).
     pub cursors: bool,
+    /// PWL: the voltage of a digital 1.
+    pub high: String,
+}
+
+impl Default for Opts {
+    fn default() -> Self {
+        Opts {
+            range: Range::View,
+            width: 1200,
+            title: String::new(),
+            cursors: true,
+            high: "1".into(),
+        }
+    }
+}
+
+impl Opts {
+    pub fn levels(&self) -> Result<data::Levels, String> {
+        Ok(data::Levels {
+            high: rsvsim_wave::xy::parse_si(&self.high)
+                .map_err(|e| format!("High: {e}"))?,
+            ..Default::default()
+        })
+    }
 }
 
 /// What is being exported, for [`Export::window`].
@@ -116,6 +162,34 @@ pub struct Subject<'a> {
     pub start: &'a Path,
     /// Draws the plot for some options.
     pub svg: &'a dyn Fn(&Opts) -> Result<String, String>,
+    /// Writes its numbers.
+    pub text: &'a dyn Fn(&Opts, data::Format) -> Result<String, String>,
+}
+
+/// What the preview was made for: the options, the format if it holds
+/// numbers, and the data.
+type Made = (Opts, Option<data::Format>, u64);
+
+#[derive(Clone)]
+enum Preview {
+    Picture(egui::TextureHandle),
+    /// The first lines.
+    Text(String),
+}
+
+/// The first lines of a data file, and how long it is.
+fn head(text: &str) -> String {
+    const SHOWN: usize = 14;
+    let mut out: Vec<String> = text
+        .lines()
+        .take(SHOWN)
+        .map(|l| l.chars().take(200).collect())
+        .collect();
+    let n = text.lines().count();
+    if n > SHOWN {
+        out.push(format!("… {n} lines"));
+    }
+    out.join("\n")
 }
 
 /// The Export window.
@@ -125,8 +199,7 @@ pub struct Export {
     paper: Paper,
     landscape: bool,
     opts: Opts,
-    /// The options and data `key` the preview was drawn for.
-    preview: Option<(Opts, u64, Result<egui::TextureHandle, String>)>,
+    preview: Option<(Made, Result<Preview, String>)>,
     msg: Result<String, String>,
 }
 
@@ -138,10 +211,8 @@ impl Export {
             paper: Paper::Plot,
             landscape: true,
             opts: Opts {
-                range: Range::View,
-                width: 1200,
                 title,
-                cursors: true,
+                ..Opts::default()
             },
             preview: None,
             msg: Ok(String::new()),
@@ -162,6 +233,7 @@ impl Export {
             any_cursor,
             start,
             svg,
+            text,
         } = *subject;
         if !self.open {
             return;
@@ -170,20 +242,21 @@ impl Export {
             self.opts.range = Range::View;
         }
         // redraw the preview when the options or the data change
-        let stale = self
-            .preview
-            .as_ref()
-            .is_none_or(|(o, d, _)| *o != self.opts || *d != data);
-        if stale {
-            let img = svg(&self.opts).and_then(|s| picture(&s, 900));
-            let tex = img.map(|i| {
-                ctx.load_texture(
-                    "rsvsim-export-preview",
-                    i,
-                    egui::TextureOptions::LINEAR,
-                )
-            });
-            self.preview = Some((self.opts.clone(), data, tex));
+        let made = (self.opts.clone(), self.format.numbers(), data);
+        if self.preview.as_ref().is_none_or(|(m, _)| *m != made) {
+            let shown = match made.1 {
+                Some(f) => text(&self.opts, f).map(|t| Preview::Text(head(&t))),
+                None => {
+                    svg(&self.opts).and_then(|s| picture(&s, 900)).map(|i| {
+                        Preview::Picture(ctx.load_texture(
+                            "rsvsim-export-preview",
+                            i,
+                            egui::TextureOptions::LINEAR,
+                        ))
+                    })
+                }
+            };
+            self.preview = Some((made, shown));
         }
         let mut export = false;
         let (format, opts, preview, msg) =
@@ -193,7 +266,7 @@ impl Export {
             ctx,
             "rsvsim-export",
             &format!("Export {kind} — rsvsim vision"),
-            [760.0, 640.0],
+            [760.0, 700.0],
             &mut self.open,
             crate::window::DIALOG,
             |ui| {
@@ -246,18 +319,23 @@ impl Export {
                         ui.label(
                             RichText::new("Cursors").strong().color(p().head),
                         );
-                        ui.add_enabled_ui(any_cursor, |ui| {
+                        let drawn = format.numbers().is_none();
+                        ui.add_enabled_ui(any_cursor && drawn, |ui| {
                             ui.checkbox(
                                 &mut opts.cursors,
                                 "Show cursors A and B",
                             )
-                            .on_disabled_hover_text("Set a cursor first");
+                            .on_disabled_hover_text(if drawn {
+                                "Set a cursor first"
+                            } else {
+                                "For pictures"
+                            });
                         });
                         ui.end_row();
                         ui.label(
                             RichText::new("Width").strong().color(p().head),
                         );
-                        ui.horizontal(|ui| {
+                        ui.add_enabled_ui(drawn, |ui| {
                             ui.add(
                                 egui::DragValue::new(&mut opts.width)
                                     .range(400..=4000)
@@ -281,17 +359,45 @@ impl Export {
                         ui.label(
                             RichText::new("Title").strong().color(p().head),
                         );
-                        ui.add(
+                        ui.add_enabled(
+                            drawn,
                             egui::TextEdit::singleline(&mut opts.title)
                                 .desired_width(320.0)
                                 .hint_text("none"),
                         );
                         ui.end_row();
+                        if *format == Format::Pwl {
+                            ui.label(
+                                RichText::new("High").strong().color(p().head),
+                            );
+                            ui.add(
+                                egui::TextEdit::singleline(&mut opts.high)
+                                    .desired_width(80.0)
+                                    .hint_text("1.8"),
+                            )
+                            .on_hover_text(
+                                "The voltage of a digital 1; a 0 is 0 V",
+                            );
+                            ui.end_row();
+                        }
                     });
                 ui.add_space(6.0);
                 ui.label(RichText::new("Preview").strong().color(p().head));
-                match preview.as_ref().map(|(_, _, t)| t) {
-                    Some(Ok(t)) => {
+                match preview.as_ref().map(|(_, t)| t) {
+                    Some(Ok(Preview::Text(t))) => {
+                        egui::ScrollArea::horizontal()
+                            .id_salt("export text")
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(t).monospace(),
+                                    )
+                                    .extend(),
+                                );
+                            });
+                    }
+                    Some(Ok(Preview::Picture(t))) => {
                         // the frame's lines and the button below stay
                         // visible without scrolling
                         let below = ui.spacing().interact_size.y
@@ -358,7 +464,7 @@ impl Export {
             },
         );
         if export {
-            self.msg = self.save(start, svg);
+            self.msg = self.save(start, svg, text);
         }
     }
 
@@ -366,13 +472,13 @@ impl Export {
         &self,
         start: &Path,
         svg: &dyn Fn(&Opts) -> Result<String, String>,
+        numbers: &dyn Fn(&Opts, data::Format) -> Result<String, String>,
     ) -> Result<String, String> {
         let ext = self.format.ext();
         let mut d = rfd::FileDialog::new()
             .set_title("Export the plot")
             .add_filter(self.format.label(), &[ext]);
-        if let Some(dir) = start.parent().filter(|d| !d.as_os_str().is_empty())
-        {
+        if let Some(dir) = crate::help::folder(start) {
             d = d.set_directory(dir);
         }
         if let Some(stem) = start.file_stem() {
@@ -383,6 +489,11 @@ impl Export {
         };
         if path.extension().is_none() {
             path.set_extension(ext);
+        }
+        if let Some(f) = self.format.numbers() {
+            std::fs::write(&path, numbers(&self.opts, f)?)
+                .map_err(|e| format!("can't write {}: {e}", path.display()))?;
+            return Ok(format!("exported {}", path.display()));
         }
         let text = svg(&self.opts)?;
         let sheet = sheet(self.format, self.paper, self.landscape);
@@ -435,6 +546,7 @@ pub fn picture(svg: &str, max_w: u32) -> Result<egui::ColorImage, String> {
     let db = FONTS.get_or_init(|| {
         let mut db = usvg::fontdb::Database::new();
         db.load_system_fonts();
+        rsvsim_wave::plot::choose_fonts(&mut db);
         std::sync::Arc::new(db)
     });
     let opt = usvg::Options {
@@ -477,10 +589,15 @@ mod tests {
     #[test]
     fn formats_have_extensions() {
         let exts: Vec<_> = Format::ALL.iter().map(|f| f.ext()).collect();
-        assert_eq!(exts, ["pdf", "svg", "eps", "ps", "png"]);
-        // every extension is one `vector::encode` writes
+        assert_eq!(exts, ["pdf", "svg", "eps", "ps", "png", "csv", "pwl"]);
+        // every extension is one that can be written
         let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"></svg>";
-        for e in exts {
+        for f in Format::ALL {
+            let e = f.ext();
+            if let Some(n) = f.numbers() {
+                assert_eq!(data::Format::of(e), Some(n));
+                continue;
+            }
             assert!(
                 rsvsim_wave::vector::encode(svg, e, Sheet::Plot).is_ok(),
                 "{e}"
@@ -524,5 +641,45 @@ mod tests {
         let img = picture(svg, 200).unwrap();
         assert_eq!(img.size, [200, 50]);
         assert!(picture("not svg", 200).is_err());
+    }
+
+    #[test]
+    fn long_data_is_cut_in_the_preview() {
+        assert_eq!(head("a\nb\n"), "a\nb");
+        let long: String = (0..100).map(|k| format!("{k}\n")).collect();
+        let h = head(&long);
+        assert_eq!(h.lines().count(), 15);
+        assert!(h.ends_with("… 100 lines"));
+    }
+
+    #[test]
+    fn the_window_previews_numbers() {
+        for format in Format::ALL {
+            let mut e = Export::new("t".into());
+            (e.open, e.format) = (true, format);
+            let ctx = egui::Context::default();
+            let subject = Subject {
+                kind: "waves",
+                data: 1,
+                cursors: false,
+                any_cursor: false,
+                start: Path::new("a.raw"),
+                svg: &|_| Err("a picture".into()),
+                text: &|o, f| Ok(format!("{f:?} {:?}", o.levels()?.high)),
+            };
+            for _ in 0..3 {
+                let _ = ctx.run(Default::default(), |ctx| {
+                    e.window(ctx, &subject, &mut |_| {});
+                });
+            }
+            let shown = e.preview.as_ref().unwrap();
+            match (format.numbers(), &shown.1) {
+                (Some(f), Ok(Preview::Text(t))) => {
+                    assert_eq!(*t, format!("{f:?} 1.0"));
+                }
+                (None, Err(e)) => assert_eq!(e, "a picture"),
+                _ => panic!("{format:?}"),
+            }
+        }
     }
 }

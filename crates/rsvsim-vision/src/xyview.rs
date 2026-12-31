@@ -13,6 +13,7 @@ use crate::tabs::{Ask, Chrome, Nav, Page};
 use crate::theme::p;
 use crate::window::{NameWidths, PerWindow};
 
+use crate::sweepcalc::SweepCalc;
 use eframe::egui::{
     self, Align2, CornerRadius, FontId, Key, PointerButton, Pos2, Rect, Sense,
     Shape, Stroke, StrokeKind, Vec2,
@@ -198,6 +199,8 @@ pub struct Opts<'a> {
     pub cursors: Option<&'a str>,
     pub check: bool,
     pub export: Option<&'a Path>,
+    /// Formulas for the Calculator.
+    pub calc: &'a [String],
     /// A layout saved for a separate window.
     pub session: Option<&'a Path>,
     /// Deal the panels out to this many windows, merge them (screenshots).
@@ -290,6 +293,9 @@ pub fn start(plot: XyPlot, o: Opts) -> Result<Option<XyApp>, String> {
             .map_err(|e| format!("{}: {e}", f.display()))?;
         app.status = app.apply(&layout).join("; ");
     }
+    for f in o.calc {
+        app.calc.run(&app.plot, f);
+    }
     if o.cursors.is_some() {
         (app.cursor_a, app.cursor_b) = (ca, cb);
         app.same_windows();
@@ -308,6 +314,14 @@ pub struct Layout {
     #[serde(default)]
     panes: Vec<Pane>,
     panels: Vec<PanelCfg>,
+    /// The kept measurements, and whether the Calculator is open.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    measure: Vec<String>,
+    #[serde(default)]
+    calculator: bool,
+    /// A signal on the x axis.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    x_axis: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -353,14 +367,21 @@ const TIME_ONLY: &[crate::native_menu::Cmd] = {
         Cmd::PlotsDigital,
         Cmd::Analysis,
         Cmd::AnalysisPopped,
-        Cmd::Calculator,
         Cmd::CalculatorPopped,
+        Cmd::Spectrum,
+        Cmd::SpectrumPopped,
+        Cmd::Eye,
+        Cmd::EyePopped,
+        Cmd::Versus,
+        Cmd::VersusPopped,
         Cmd::BLanes,
     ]
 };
 
 pub struct XyApp {
     pub plot: XyPlot,
+    /// A signal on the x axis, and the analysis as it was without that.
+    x_axis: Option<(String, XyPlot)>,
     pub panels: Vec<Panel>,
     file: PathBuf,
     /// Visible x range in axis units (log10(x) on a log axis).
@@ -391,6 +412,9 @@ pub struct XyApp {
     drag_zoom: Option<f64>,
     /// Where the plot was right-clicked (x).
     menu_at: Option<f64>,
+    /// The panel there.
+    menu_panel: Option<usize>,
+    pub calc: SweepCalc,
     /// How many windows there are.
     pub windows: usize,
     /// The window new panels go to.
@@ -411,6 +435,7 @@ impl XyApp {
             .map_or_else(String::new, |f| f.to_string_lossy().into_owned());
         let mut a = XyApp {
             plot,
+            x_axis: None,
             panels,
             file,
             u_lo: 0.0,
@@ -434,6 +459,8 @@ impl XyApp {
             history: crate::model::History::new((0.0, 1.0, log)),
             drag_zoom: None,
             menu_at: None,
+            menu_panel: None,
+            calc: SweepCalc::default(),
             windows: 1,
             active: 0,
             drag: None,
@@ -466,12 +493,27 @@ impl XyApp {
                     size: p.size,
                 })
                 .collect(),
+            measure: self.calc.formulas(),
+            calculator: self.calc.show,
+            x_axis: self.x_axis.as_ref().map(|x| x.0.clone()),
         }
     }
 
     /// Put a layout back; returns what the plot does not have.
     pub fn apply(&mut self, l: &Layout) -> Vec<String> {
         let mut problems = Vec::new();
+        if let Some((_, swept)) = self.x_axis.take() {
+            self.plot = swept;
+        }
+        if let Some(x) = &l.x_axis {
+            match self.plot.versus(x) {
+                Ok(p) => {
+                    let swept = std::mem::replace(&mut self.plot, p);
+                    self.x_axis = Some((x.clone(), swept));
+                }
+                Err(e) => problems.push(e),
+            }
+        }
         self.windows = l.windows.clamp(1, MAX_WINDOWS);
         self.active = l.active.min(self.windows - 1);
         self.name_widths = l.name_widths.clone();
@@ -491,6 +533,8 @@ impl XyApp {
                 self.panels.push(p);
             }
         }
+        self.calc.restore(&self.plot, &l.measure);
+        self.calc.show = l.calculator;
         let looks: Vec<Look> = (0..self.windows)
             .map(|w| {
                 l.panes
@@ -507,9 +551,33 @@ impl XyApp {
     pub fn reload(&mut self, plot: XyPlot) -> Vec<String> {
         let l = self.layout();
         self.plot = plot;
+        self.x_axis = None;
         self.drag = None;
         self.menu_at = None;
+        self.menu_panel = None;
         self.apply(&l)
+    }
+
+    /// Draw everything over a signal, or again over the swept value.
+    pub fn set_x(&mut self, spec: Option<&str>) -> Result<(), String> {
+        let swept = self.x_axis.as_ref().map_or(&self.plot, |x| &x.1);
+        let log = match spec {
+            Some(s) => {
+                swept.versus(s)?;
+                false
+            }
+            None => swept.log_x,
+        };
+        let mut l = self.layout();
+        l.x_axis = spec.map(str::to_string);
+        l.panes.fill(Pane {
+            range: None,
+            log,
+            cursor_a: None,
+            cursor_b: None,
+        });
+        self.status = self.apply(&l).join("; ");
+        Ok(())
     }
 
     fn u(&self, x: f64) -> f64 {
@@ -614,6 +682,15 @@ impl XyApp {
             self.zoom_back();
             ui.close();
         }
+        if let Some(name) = self.x_axis.as_ref().map(|x| x.1.x_name.clone())
+            && ui.button(format!("X axis: back to {name}")).clicked()
+        {
+            if let Err(e) = self.set_x(None) {
+                self.status = e;
+            }
+            ui.close();
+            return;
+        }
         let log_ok = self.plot.x_range().0 > 0.0;
         if ui
             .add_enabled(log_ok, egui::Checkbox::new(&mut self.log, "Log x"))
@@ -623,9 +700,48 @@ impl XyApp {
             ui.close();
         }
         ui.separator();
+        if let Some(i) = self.menu_panel.filter(|i| *i < self.panels.len()) {
+            ui.menu_button("Measure", |ui| self.measure_menu(ui, i));
+        }
         if ui.button("Export plot…").clicked() {
             self.export.open = true;
             ui.close();
+        }
+    }
+
+    /// What a formula calls a panel's signal: the vector itself, not a view
+    /// of it such as its phase.
+    fn operand(&self, (spec, series): &(String, Series)) -> String {
+        let name = &series.name;
+        let vector = self.plot.names().iter().find(|n| {
+            name.strip_prefix(n.as_str()).is_some_and(|r| {
+                ["", " magnitude", " phase", " real", " imag"].contains(&r)
+            })
+        });
+        match vector {
+            Some(n) => crate::calculator::operand(n),
+            None => match spec.rsplit_once(':') {
+                Some((f, _)) => f.to_string(),
+                None => spec.clone(),
+            },
+        }
+    }
+
+    /// The Measure menu of panel `i`, for each of its signals.
+    fn measure_menu(&mut self, ui: &mut egui::Ui, i: usize) {
+        let mut signals: Vec<String> = Vec::new();
+        for part in &self.panels[i].parts {
+            let s = self.operand(part);
+            if !signals.contains(&s) {
+                signals.push(s);
+            }
+        }
+        if let [one] = signals.as_slice() {
+            self.calc.menu(ui, &self.plot, one);
+            return;
+        }
+        for s in signals {
+            ui.menu_button(&s, |ui| self.calc.menu(ui, &self.plot, &s));
         }
     }
 
@@ -1272,6 +1388,12 @@ impl XyApp {
                 .interact_pointer_pos()
                 .filter(|p| p.x >= plot_l)
                 .map(|p| self.at_px(p.x, xr));
+            let mut top = rect.top();
+            let y = resp.interact_pointer_pos().map_or(0.0, |p| p.y);
+            self.menu_panel = mine.iter().zip(&heights).find_map(|(i, h)| {
+                top += h;
+                (y < top).then_some(*i)
+            });
         }
         resp.context_menu(|ui| self.plot_menu(ui));
 
@@ -1298,6 +1420,12 @@ impl XyApp {
             );
         }
         let mut top = rect.top();
+        // the marked results, each named once; a phase margin at a phase
+        let mut named = Vec::new();
+        let shows_phase = |p: &Panel| p.units.iter().any(|u| u == "deg");
+        let phases = mine.iter().any(|i| shows_phase(&self.panels[*i]));
+        let mut measure = None;
+        let mut x_axis: Option<Option<String>> = None;
         for (row, pi) in mine.iter().copied().enumerate() {
             let panel = &self.panels[pi];
             let ph = heights[row];
@@ -1409,7 +1537,9 @@ impl XyApp {
                 let pts: Vec<Pos2> = c
                     .points
                     .iter()
-                    .filter(|(x, y)| y.is_finite() && (!log || *x > 0.0))
+                    .filter(|(x, y)| {
+                        x.is_finite() && y.is_finite() && (!log || *x > 0.0)
+                    })
                     .map(|(x, y)| Pos2::new(self.px(*x, pr), py(*y, axis[ci])))
                     .collect();
                 pclip.add(Shape::line(
@@ -1417,6 +1547,25 @@ impl XyApp {
                     Stroke::new(1.5_f32, p().curves[ci % 8]),
                 ));
             }
+            let area = crate::sweepcalc::Area {
+                rect: pr,
+                parts: panel
+                    .parts
+                    .iter()
+                    .map(|p| (p.1.name.as_str(), p.1.curves.len()))
+                    .collect(),
+                curves: &panel.series.curves,
+                phase: shows_phase(panel),
+                log,
+            };
+            self.calc.draw(
+                &pclip,
+                &area,
+                &|x| self.px(x, pr),
+                &|v, ci| py(v, axis[ci]),
+                phases,
+                &mut named,
+            );
             // legend for families
             let labels: Vec<(usize, &String)> = panel
                 .series
@@ -1548,6 +1697,38 @@ impl XyApp {
                     }
                     ui.separator();
                 }
+                let signal = self.operand(&panel.parts[0]);
+                ui.menu_button("Measure", |ui| {
+                    let list = if self.plot.complex {
+                        rsvsim_wave::sweep::AC_MENU
+                    } else {
+                        rsvsim_wave::sweep::DC_MENU
+                    };
+                    for (label, f) in list {
+                        if ui.button(*label).clicked() {
+                            measure = Some(format!("{f}({signal})"));
+                            ui.close();
+                        }
+                    }
+                });
+                if panel.parts.len() == 1
+                    && ui
+                        .button("Use as X axis")
+                        .on_hover_text("Draw the other signals over this one")
+                        .clicked()
+                {
+                    x_axis = Some(Some(panel.spec.clone()));
+                    ui.close();
+                }
+                if let Some((_, swept)) = &self.x_axis
+                    && ui
+                        .button(format!("X axis: back to {}", swept.x_name))
+                        .clicked()
+                {
+                    x_axis = Some(None);
+                    ui.close();
+                }
+                ui.separator();
                 if row > 0 {
                     if ui.button("Merge with the panel above").clicked() {
                         join = Some((pi, mine[row - 1]));
@@ -1622,6 +1803,16 @@ impl XyApp {
                 }
             }
             None => {}
+        }
+        if let Some(f) = measure {
+            self.calc.run(&self.plot, &f);
+        }
+        if let Some(x) = x_axis {
+            if let Err(e) = self.set_x(x.as_deref()) {
+                self.status = e;
+            }
+            // the panels are new
+            return;
         }
         if let Some((i, spec)) = change {
             match self.plot.series(&spec) {
@@ -1769,6 +1960,42 @@ impl XyApp {
     }
 }
 
+/// `series` as a table; `look`: the visible range and the cursors.
+fn export_data(
+    plot: &XyPlot,
+    series: &[Series],
+    look: ((f64, f64), Option<f64>, Option<f64>),
+    o: &crate::export::Opts,
+    format: rsvsim_wave::data::Format,
+) -> Result<String, String> {
+    use rsvsim_wave::data;
+    if format == data::Format::Pwl {
+        return Err(
+            "a source needs a signal over time: choose CSV for a sweep".into(),
+        );
+    }
+    if series.is_empty() {
+        return Err("nothing to export: add signals first".into());
+    }
+    data::sweep_csv(plot, series, export_xs(look, o))
+}
+
+/// The part of the sweep to export; none: all.
+fn export_xs(
+    (view, ca, cb): ((f64, f64), Option<f64>, Option<f64>),
+    o: &crate::export::Opts,
+) -> Option<(f64, f64)> {
+    use crate::export::Range;
+    match o.range {
+        Range::View => Some(view),
+        Range::All => None,
+        Range::Cursors => match (ca, cb) {
+            (Some(a), Some(b)) => Some((a.min(b), a.max(b))),
+            _ => Some(view),
+        },
+    }
+}
+
 /// `series` as an SVG plot; `look`: the visible range, log x, cursors.
 fn export_svg(
     plot: &XyPlot,
@@ -1776,16 +2003,8 @@ fn export_svg(
     look: ((f64, f64), bool, Option<f64>, Option<f64>),
     o: &crate::export::Opts,
 ) -> Result<String, String> {
-    use crate::export::Range;
     let (view, log, ca, cb) = look;
-    let x_range = match o.range {
-        Range::View => Some(view),
-        Range::All => None,
-        Range::Cursors => match (ca, cb) {
-            (Some(a), Some(b)) => Some((a.min(b), a.max(b))),
-            _ => Some(view),
-        },
-    };
+    let x_range = export_xs((view, ca, cb), o);
     if series.is_empty() {
         return Err("nothing to export: add signals first".into());
     }
@@ -1880,6 +2099,7 @@ impl XyApp {
                     self.fit();
                 }
             }
+            Cmd::Calculator => self.calc.show = !self.calc.show,
             Cmd::Export => self.export.open = true,
             Cmd::Mcp => self.asks.push(Ask::Mcp),
             Cmd::Help => self.help_open = true,
@@ -1905,6 +2125,16 @@ impl XyApp {
         export_svg(&self.plot, &self.shown_series(), look, o)
     }
 
+    /// Their numbers.
+    pub fn export_data(
+        &self,
+        o: &crate::export::Opts,
+        format: rsvsim_wave::data::Format,
+    ) -> Result<String, String> {
+        let look = (self.range(), self.cursor_a, self.cursor_b);
+        export_data(&self.plot, &self.shown_series(), look, o, format)
+    }
+
     /// The visible x range.
     pub fn range(&self) -> (f64, f64) {
         (self.x(self.u_lo), self.x(self.u_hi))
@@ -1916,7 +2146,17 @@ impl XyApp {
         self.clamp();
     }
 
-    /// Whether a menu entry can be chosen now, and whether it is on.
+    /// Whether a menu entry's mark is set.
+    fn is_on(&self, c: crate::native_menu::Cmd) -> bool {
+        use crate::native_menu::Cmd;
+        match c {
+            Cmd::LogX => self.log,
+            Cmd::Calculator => self.calc.show,
+            _ => false,
+        }
+    }
+
+    /// Whether a menu entry can be chosen now.
     fn can(&self, c: crate::native_menu::Cmd) -> bool {
         use crate::native_menu::Cmd;
         match c {
@@ -1959,6 +2199,7 @@ impl XyApp {
             any_cursor: ca.is_some() || cb.is_some(),
             start: &self.file,
             svg: &svg,
+            text: &|o, f| export_data(plot, &series, (view, ca, cb), o, f),
         };
         self.export.window(ctx, &subject, &mut |_| {});
     }
@@ -2112,6 +2353,9 @@ impl XyApp {
             {
                 self.fit();
             }
+            if ui.checkbox(&mut self.calc.show, "Calculator").clicked() {
+                ui.close();
+            }
         });
         ui.menu_button("Help", |ui| {
             if ui.button("Keyboard and mouse…").clicked() {
@@ -2200,6 +2444,15 @@ impl XyApp {
             if lo > 0.0 && ui.checkbox(&mut self.log, "log x").changed() {
                 self.fit();
             }
+            ui.separator();
+            ui.toggle_value(&mut self.calc.show, "Calculator")
+                .on_hover_text(if self.plot.complex {
+                    "Bandwidth, unity gain, phase and gain margin, group \
+                     delay, and formulas such as v(out)/v(in)"
+                } else {
+                    "Switching point, gain, output swing, noise margins, and \
+                     formulas such as v(a)-v(b)"
+                });
             self.show_overview(ui);
         });
     }
@@ -2256,8 +2509,7 @@ impl Page for XyApp {
     }
 
     fn menu_state(&self, c: crate::native_menu::Cmd) -> (bool, bool) {
-        let on = c == crate::native_menu::Cmd::LogX && self.log;
-        (self.can(c), on)
+        (self.can(c), self.is_on(c))
     }
 
     fn filter(&mut self) -> &mut String {
@@ -2310,7 +2562,7 @@ impl Page for XyApp {
             }
             let mut native = std::mem::take(&mut self.native);
             native.sync(
-                &|c| c == crate::native_menu::Cmd::LogX && self.log,
+                &|c| self.is_on(c),
                 &|c| self.can(c),
                 crate::native_menu::typing(ctx),
             );
@@ -2330,6 +2582,7 @@ impl Page for XyApp {
                 &crate::help::XY_MOUSE,
                 &crate::help::XY_KEYS,
                 &crate::help::XY_PANELS,
+                &crate::help::XY_CALC,
             ],
             &mut |c| {
                 msg = msg.take().or(shot.step(c, "help"));
@@ -2353,6 +2606,25 @@ impl Page for XyApp {
             });
         if let Some(nav) = nav {
             nav.bar(ctx);
+        }
+        if self.calc.show {
+            let signal = self
+                .panels
+                .iter()
+                .find(|p| p.window == self.active)
+                .and_then(|p| p.parts.first())
+                .map(|part| self.operand(part));
+            let draw = egui::SidePanel::right("sweep calculator")
+                .resizable(true)
+                .default_width(320.0)
+                .min_width(240.0)
+                .show(ctx, |ui| {
+                    ui.set_min_width(ui.max_rect().width());
+                    self.calc.ui(ui, &self.plot, signal.as_deref())
+                });
+            if let Some(f) = draw.inner {
+                self.add(f);
+            }
         }
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
@@ -2400,6 +2672,23 @@ mod tests {
             .filter(|p| p.window == window)
             .map(|p| p.spec.as_str())
             .collect()
+    }
+
+    #[test]
+    fn a_signal_becomes_the_x_axis() {
+        let mut a = app();
+        let (name, first) = (a.plot.x_name.clone(), a.plot.names()[0].clone());
+        let before = a.plot.x_range();
+        a.add(first.clone());
+        a.set_x(Some(&first)).unwrap();
+        assert!(a.plot.x_name.starts_with(&first));
+        assert_eq!(a.panels.len(), 1);
+        let kept = a.layout();
+        a.set_x(None).unwrap();
+        assert_eq!((a.plot.x_name.clone(), a.plot.x_range()), (name, before));
+        assert!(a.apply(&kept).is_empty());
+        assert!(a.x_axis.is_some());
+        assert!(a.set_x(Some("v(nothing)")).is_err());
     }
 
     #[test]
@@ -2562,5 +2851,47 @@ mod tests {
         a.apply(&l);
         assert_eq!(a.layout().panes, l.panes);
         assert_eq!(a.u_hi, 0.5);
+    }
+
+    #[test]
+    fn measurements_stay_with_the_layout() {
+        let mut a = app();
+        a.panels.clear();
+        a.add("v(e)".into());
+        a.add("v(e) * 2".into());
+        assert_eq!(specs(&a, 0), ["v(e)", "v(e) * 2"]);
+        let parts: Vec<String> =
+            a.panels.iter().map(|p| a.operand(&p.parts[0])).collect();
+        assert_eq!(parts, ["v(e)", "v(e) * 2"]);
+        a.calc.run(&a.plot, "cross(v(e), 1.5)");
+        // a curve and a mistake are not kept
+        a.calc.run(&a.plot, "v(e) * 2");
+        a.calc.run(&a.plot, "nothing(v(e))");
+        assert_eq!(a.calc.formulas(), ["cross(v(e), 1.5)"]);
+        let l = a.layout();
+        let text = toml::to_string(&l).unwrap();
+        let l: Layout = toml::from_str(&text).unwrap();
+        a.calc = SweepCalc::default();
+        assert!(a.apply(&l).is_empty());
+        assert_eq!(a.calc.formulas().len(), 1);
+        assert!(a.calc.show);
+        // both panels read v(e): marked in both, named once
+        let ctx = egui::Context::default();
+        let mut shapes = Vec::new();
+        for _ in 0..2 {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    Pos2::ZERO,
+                    Vec2::new(1200.0, 700.0),
+                )),
+                ..Default::default()
+            };
+            shapes = ctx.run(input, |ctx| a.frame(ctx, None)).shapes;
+        }
+        let named = shapes.iter().filter(|s| {
+            matches!(&s.shape, Shape::Text(t)
+                if t.galley.text() == "cross 500 mV")
+        });
+        assert_eq!(named.count(), 1);
     }
 }

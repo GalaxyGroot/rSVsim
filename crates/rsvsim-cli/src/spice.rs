@@ -246,30 +246,38 @@ pub struct SpiceOpts<'a> {
     pub vision: bool,
 }
 
-pub fn run(g: Global, o: SpiceOpts) -> CmdResult {
-    if !o.circuit.is_file() {
-        return Err(format!("{} is not a file", o.circuit.display()));
-    }
-    let config = load_config()?;
-    let raw = o
-        .raw
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| o.circuit.with_extension("raw"));
+/// A finished ngspice run.
+pub struct Done {
+    pub log: PathBuf,
+    pub ngspice: String,
+    /// Warnings of its log.
+    problems: Vec<String>,
+}
+
+/// Run ngspice on `circuit`, writing `raw`. `quiet`: print nothing.
+pub fn simulate(
+    config: &Config,
+    circuit: &Path,
+    raw: &Path,
+    backend: Option<Backend>,
+    ascii: bool,
+    quiet: bool,
+) -> Result<Done, String> {
     let log = raw.with_extension("log");
     // a stale raw file must not pass for this run's result
-    let _ = std::fs::remove_file(&raw);
-    let in_docker = use_docker(&config, o.backend);
+    let _ = std::fs::remove_file(raw);
+    let in_docker = use_docker(config, backend);
     let mut _copy = None; // removed when this function returns
     let (mut cmd, ngspice) = if in_docker {
-        let pdk = pdk_folder(&config)?;
-        _copy = translated(o.circuit, pdk.as_deref())?;
-        let circuit = _copy.as_ref().map_or(o.circuit, |c| c.0.as_path());
-        let files = (raw.as_path(), log.as_path(), circuit);
+        let pdk = pdk_folder(config)?;
+        _copy = translated(circuit, pdk.as_deref())?;
+        let circuit = _copy.as_ref().map_or(circuit, |c| c.0.as_path());
+        let files = (raw, log.as_path(), circuit);
         let (cmd, image) =
-            docker_command(&config, g.json, o.ascii, pdk.as_deref(), files)?;
+            docker_command(config, quiet, ascii, pdk.as_deref(), files)?;
         (cmd, format!("ngspice in Docker ({image})"))
     } else {
-        let ngspice = find_ngspice(&config).ok_or(
+        let ngspice = find_ngspice(config).ok_or(
             "ngspice not found: install it (macOS `brew install ngspice`, Linux \
              `sudo apt install ngspice`, Windows: ngspice.sourceforge.io), save its path \
              with `rsvsim config set tools.ngspice <path>`, or use one in Docker with \
@@ -278,17 +286,17 @@ pub fn run(g: Global, o: SpiceOpts) -> CmdResult {
         let mut cmd = Command::new(&ngspice);
         cmd.arg("-b")
             .arg("-r")
-            .arg(&raw)
+            .arg(raw)
             .arg("-o")
             .arg(&log)
-            .arg(o.circuit);
-        if o.ascii {
+            .arg(circuit);
+        if ascii {
             cmd.env("SPICE_ASCIIRAWFILE", "1");
         }
         (cmd, ngspice.display().to_string())
     };
-    if !g.json {
-        eprintln!("running {ngspice} on {}", o.circuit.display());
+    if !quiet {
+        eprintln!("running {ngspice} on {}", circuit.display());
     }
     // ngspice prints a banner; keep it out of the way unless something fails
     let out = cmd
@@ -299,7 +307,7 @@ pub fn run(g: Global, o: SpiceOpts) -> CmdResult {
         return Err(format!(
             "there is no ngspice in the Docker image {}: choose one that has it \
              with `rsvsim config set docker.image <image>`, or use --backend native",
-            crate::sim::docker_image(&config)
+            crate::sim::docker_image(config)
         ));
     }
     let log_text = format!(
@@ -309,7 +317,7 @@ pub fn run(g: Global, o: SpiceOpts) -> CmdResult {
         String::from_utf8_lossy(&out.stderr)
     );
     let mut seen = std::collections::HashSet::new();
-    let problems: Vec<&str> = log_text
+    let problems: Vec<String> = log_text
         .lines()
         .filter(|l| seen.insert(l.trim()))
         .filter(|l| {
@@ -324,6 +332,7 @@ pub fn run(g: Global, o: SpiceOpts) -> CmdResult {
                 || l.contains("unknown")
         })
         .take(10)
+        .map(|l| l.trim().to_string())
         .collect();
     if !status.success() || !raw.is_file() {
         let mut msg = format!(
@@ -334,7 +343,7 @@ pub fn run(g: Global, o: SpiceOpts) -> CmdResult {
             log.display()
         );
         for p in &problems {
-            msg.push_str(&format!("\n  {}", p.trim()));
+            msg.push_str(&format!("\n  {}", p));
         }
         if problems.is_empty() {
             msg.push_str("\n  does the circuit have an analysis line (.tran, .dc, .ac, .op)?");
@@ -348,6 +357,27 @@ pub fn run(g: Global, o: SpiceOpts) -> CmdResult {
         }
         return Err(msg);
     }
+    Ok(Done {
+        log,
+        ngspice,
+        problems,
+    })
+}
+
+pub fn run(g: Global, o: SpiceOpts) -> CmdResult {
+    if !o.circuit.is_file() {
+        return Err(format!("{} is not a file", o.circuit.display()));
+    }
+    let config = load_config()?;
+    let raw = o
+        .raw
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| o.circuit.with_extension("raw"));
+    let Done {
+        log,
+        ngspice,
+        problems,
+    } = simulate(&config, o.circuit, &raw, o.backend, o.ascii, g.json)?;
     if g.json && o.plot.is_empty() && !o.vision {
         print_json(
             &json!({ "ok": true, "raw": raw, "log": log, "ngspice": ngspice }),
@@ -355,7 +385,7 @@ pub fn run(g: Global, o: SpiceOpts) -> CmdResult {
     } else if !g.json {
         eprintln!("wrote {} (log {})", raw.display(), log.display());
         for p in &problems {
-            eprintln!("  ngspice: {}", p.trim());
+            eprintln!("  ngspice: {p}");
         }
     }
     let raw_text = raw.to_string_lossy().into_owned();
@@ -372,6 +402,7 @@ pub fn run(g: Global, o: SpiceOpts) -> CmdResult {
                 time_unit: "ns",
                 analysis: None,
                 exprs: &[],
+                versus: None,
                 open: false,
                 window: &window,
             },
@@ -392,6 +423,8 @@ pub fn run(g: Global, o: SpiceOpts) -> CmdResult {
                 screenshot: None,
                 exprs: &[],
                 compare: None,
+                tol: "",
+                time_tol: "",
                 log: None,
                 analysis: None,
                 mcp_serve: None,

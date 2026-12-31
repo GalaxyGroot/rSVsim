@@ -7,6 +7,8 @@
 mod app;
 mod calculator;
 mod export;
+mod eyeview;
+mod functions;
 mod help;
 mod icon;
 #[cfg(test)]
@@ -15,12 +17,16 @@ mod icon_files;
 mod live;
 mod liveview;
 mod mcp;
+mod meters;
 mod model;
 mod native_menu;
 mod overview;
 mod settings;
+mod spectrum;
+mod sweepcalc;
 mod tabs;
 mod theme;
+mod versus;
 mod window;
 mod xyview;
 
@@ -74,6 +80,13 @@ struct Args {
     /// A second file to compare with (differences are marked).
     #[arg(long, value_name = "FILE")]
     compare: Option<PathBuf>,
+    /// How far analog values may be off from that file: 1%, 10mV or
+    /// 10mV,1uA (default 0.1%).
+    #[arg(long, default_value = "", hide_default_value = true)]
+    tol: String,
+    /// How far edges may move, for example 50ps.
+    #[arg(long, default_value = "", hide_default_value = true)]
+    time_tol: String,
     /// A simulation log whose `[time] %Error ...` lines become markers.
     #[arg(long, value_name = "FILE")]
     log: Option<PathBuf>,
@@ -115,14 +128,23 @@ struct Args {
     #[arg(long, hide = true, default_value_t = 1)]
     windows: usize,
     /// Which window --screenshot captures: main, help, about, debug,
-    /// analysis, calculator.
+    /// analysis, calculator, spectrum, eye, xy.
     #[arg(long, hide = true)]
     shot_window: Option<String>,
     /// Open the Calculator and calculate this formula, repeatable.
     #[arg(long, value_name = "FORMULA")]
     calc: Vec<String>,
+    /// Open the Spectrum of this signal.
+    #[arg(long, value_name = "SIGNAL")]
+    spectrum: Option<String>,
+    /// Open the eye diagram of this signal.
+    #[arg(long, value_name = "SIGNAL")]
+    eye: Option<String>,
+    /// Draw signals over another one: X, then each Y.
+    #[arg(long, value_names = ["X", "Y"], num_args = 2..)]
+    xy: Vec<String>,
     /// Start with these panels in their own window: debug, analysis,
-    /// calculator.
+    /// calculator, spectrum, eye, xy.
     #[arg(long, hide = true, value_delimiter = ',')]
     pop: Vec<String>,
     /// Start the MCP server (File ▸ MCP Server) on this port of 127.0.0.1;
@@ -142,6 +164,9 @@ struct Args {
 
 fn run() -> Result<(), String> {
     let a = Args::parse();
+    for p in rsvsim_wave::func::load() {
+        eprintln!("note: {p}");
+    }
     if let Some(t) = &a.theme
         && theme::Theme::parse(t).is_none()
     {
@@ -167,6 +192,7 @@ fn run() -> Result<(), String> {
             let opts = xyview::Opts {
                 file: &file,
                 add: &a.add,
+                calc: &a.calc,
                 cursors: a.cursors.as_deref(),
                 check: a.check,
                 export: a.export.as_deref(),
@@ -214,6 +240,9 @@ fn run() -> Result<(), String> {
         let (name, text) = rsvsim_wave::expr::parse_named(spec)?;
         m.add_expr(&name, &text)
             .map_err(|e| format!("--expr {spec}: {e}"))?;
+    }
+    if !a.tol.is_empty() || !a.time_tol.is_empty() {
+        m.set_tolerance(&a.tol, &a.time_tol)?;
     }
     if let Some(p) = &a.compare {
         m.open_compare(p)
@@ -304,6 +333,19 @@ fn run() -> Result<(), String> {
         app.calc.text.clone_from(f);
         app.calc.run(&mut app.m, f);
     }
+    if let Some(s) = &a.spectrum {
+        app.spectrum.open(&app.m.full_name(s)?);
+    }
+    if let Some(s) = &a.eye {
+        app.eye.open(&app.m.full_name(s)?);
+    }
+    if let [x, y @ ..] = a.xy.as_slice() {
+        let y = y
+            .iter()
+            .map(|n| app.m.full_name(n))
+            .collect::<Result<Vec<_>, _>>()?;
+        app.versus.open(&app.m.full_name(x)?, &y);
+    }
     let view = tabs::View::Time(Box::new(app));
     let mut shell = tabs::Shell::new(view, Some(data), csv_unit);
     shell.list_files(others);
@@ -322,6 +364,9 @@ fn needs_file(a: &Args) -> bool {
         || !a.add.is_empty()
         || !a.exprs.is_empty()
         || !a.calc.is_empty()
+        || a.spectrum.is_some()
+        || a.eye.is_some()
+        || !a.xy.is_empty()
 }
 
 /// The window without a file: File ▸ Open… opens one.

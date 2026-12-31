@@ -49,6 +49,12 @@ pub enum Cmd {
     AnalysisPopped,
     Calculator,
     CalculatorPopped,
+    Spectrum,
+    SpectrumPopped,
+    Eye,
+    EyePopped,
+    Versus,
+    VersusPopped,
     BLanes,
     Step,
     StepN,
@@ -173,6 +179,12 @@ pub fn plan(kind: Kind) -> Vec<Menu> {
     view.push(check(Cmd::AnalysisPopped, "Analysis in its own window"));
     view.push(check(Cmd::Calculator, "Calculator panel"));
     view.push(check(Cmd::CalculatorPopped, "Calculator in its own window"));
+    view.push(check(Cmd::Spectrum, "Spectrum panel"));
+    view.push(check(Cmd::SpectrumPopped, "Spectrum in its own window"));
+    view.push(check(Cmd::Eye, "Eye diagram panel"));
+    view.push(check(Cmd::EyePopped, "Eye diagram in its own window"));
+    view.push(check(Cmd::Versus, "X-Y plot panel"));
+    view.push(check(Cmd::VersusPopped, "X-Y plot in its own window"));
     view.push(check(Cmd::BLanes, "B lanes (compared file)"));
     if !live {
         view.push(check(Cmd::LogX, "Log x (AC, DC)"));

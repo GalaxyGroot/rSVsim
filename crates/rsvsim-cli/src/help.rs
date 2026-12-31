@@ -26,7 +26,7 @@ const GROUPS: &[(&str, &[&str])] = &[
     ("Simulate", &["lint", "build", "run", "debug", "clean"]),
     ("Test", &["test-sv", "cov", "test"]),
     ("Waveforms", &["wave", "plot", "calc", "vision"]),
-    ("Other", &["spice", "ports", "mcp"]),
+    ("Other", &["spice", "sweep", "ports", "mcp"]),
 ];
 
 const PAGES: &[Page] = &[
@@ -91,8 +91,13 @@ only if you agree. With --json, or outside a terminal, it only suggests them.",
     Page {
         path: "init",
         details: "\
-Finds the .sv and .v files in this folder and guesses the top module.",
-        examples: &["rsvsim init", "rsvsim init --force"],
+Finds the .sv and .v files in this folder and guesses the top module.
+
+The tools come from ~/.rsvsimrc. For a project that needs others, --rc also
+creates a .rsvsimrc here, which wins over that one. Every line in it is off
+until you remove its #. In a folder that has an rsvsim.toml, --rc only adds
+the .rsvsimrc. An existing .rsvsimrc is never replaced.",
+        examples: &["rsvsim init", "rsvsim init --rc", "rsvsim init --force"],
     },
     Page {
         path: "lint",
@@ -165,7 +170,72 @@ to measure a signal (frequency, RMS, rise time): `rsvsim calc`.",
             "rsvsim wave query q --at 112ns",
             "rsvsim wave query --first \"q==5\"",
             "rsvsim wave diff before.vcd after.fst",
+            "rsvsim wave export --file rc.raw \"v(out)\" -o out.csv",
+            "rsvsim wave spectrum --file amp.raw \"v(out)\" --freq 1k",
+            "rsvsim wave eye --file rx.raw \"v(out)\" -o eye.svg",
+            "rsvsim wave meas rc.cir rc.raw",
         ],
+    },
+    Page {
+        path: "wave export",
+        details: "\
+The output's extension picks what is written: .csv is a table with a time
+column, and .pwl (or .cir, .inc, .sp) a netlist part with a source for each
+signal, to play it back in another circuit with .include. A bus gets a source
+for each bit. A netlist that rsvsim did not write is never replaced.
+Pictures: `rsvsim plot`.",
+        examples: &[
+            "rsvsim wave export --file rc.raw \"v(out)\" -o out.csv",
+            "rsvsim wave export --file rc.raw --step 10ns -o even.csv",
+            "rsvsim wave export --file tb.vcd clk q --high 1.8 -o stimulus.pwl",
+            "rsvsim wave export --file amp.raw --analysis ac -o bode.csv",
+        ],
+    },
+    Page {
+        path: "wave eye",
+        details: "\
+Draws all bits over each other and measures the opening: its height in the
+middle of the bit, its width, the Q factor, and the jitter of the edges
+against even bit times (RMS and peak to peak). For a clock also the period
+jitter and the jitter from cycle to cycle.
+The bit times are a fit through the edges; give --rate if the signal changes
+too seldom, or --clock to use the edges of a clock.
+A differential pair: --expr \"d=v(p)-v(n)\" d.
+In `rsvsim calc`: jitter(), jitterpp(), pjitter(), ccjitter(), eyeh(), eyew().",
+        examples: &[
+            "rsvsim wave eye --file rx.raw \"v(out)\" -o eye.svg",
+            "rsvsim wave eye --file rx.raw \"v(out)\" --rate 10G --from 5ns",
+            "rsvsim wave eye --file rx.raw \"v(d)\" --clock \"v(clk)\"",
+            "rsvsim wave eye --file pll.raw \"v(clk)\" -o edges.csv",
+        ],
+    },
+    Page {
+        path: "wave spectrum",
+        details: "\
+Finds the tone (the largest line, or --freq), its harmonics and the noise:
+  THD   the harmonics to the tone          SNR   the tone to the noise
+  SNDR  the tone to noise and harmonics    SFDR  the tone to the next line
+  ENOB  the bits of an ideal converter with this SNDR
+Choose a range (--from) after the circuit has settled. With --freq only whole
+periods are used, as ngspice's `fourier` does. The noise floor of a simulation
+is mostly its own step size and tolerances: use a small .tran step.
+In `rsvsim calc`: thd(), snr(), sndr(), sfdr(), enob().",
+        examples: &[
+            "rsvsim wave spectrum --file amp.raw \"v(out)\" --freq 1k --from 1ms",
+            "rsvsim wave spectrum --file amp.raw \"v(out)\" -o spectrum.svg --log",
+            "rsvsim wave spectrum --file adc.vcd code --clock clk",
+            "rsvsim wave spectrum --file sd.vcd bit --clock clk --band 20,20k",
+        ],
+    },
+    Page {
+        path: "wave meas",
+        details: "\
+Works out the .meas lines of an ngspice netlist from a result that is already
+there, so a new or changed line needs no new simulation. Knows TRIG/TARG,
+FIND, WHEN, AVG, RMS, MIN, MAX, PP, INTEG, DERIV and PARAM for tran, ac and
+dc, and the netlist's own .param values. A line that can't be worked out is
+reported, and the exit code is then 1.",
+        examples: &["rsvsim wave meas rc.cir rc.raw"],
     },
     Page {
         path: "wave open",
@@ -184,8 +254,12 @@ to measure a signal (frequency, RMS, rise time): `rsvsim calc`.",
     },
     Page {
         path: "wave diff",
-        details: "",
+        details: "\
+Digital signals must be the same. Analog ones are read between their samples,
+as two runs seldom have the same time steps, and may differ by --tol. The
+exit code is 1 when something differs.",
         examples: &[
+            "rsvsim wave diff old.raw new.raw --tol 10mV --time-tol 50ps",
             "rsvsim wave diff before.vcd after.fst",
             "rsvsim wave diff a.vcd b.vcd --map tb.old=tb.new --ignore clk",
         ],
@@ -199,21 +273,26 @@ or AC). The output's extension picks SVG, PDF, PostScript, PNG or HTML.",
             "rsvsim plot clk q q:analog -o q.png",
             "rsvsim plot \"dut.*\" --from 50ns --to 200ns -o dut.pdf",
             "rsvsim plot --file ac.raw \"v(out)\" \"vp(out)\" -o bode.svg",
+            "rsvsim plot --file osc.raw \"v(q)\" --vs \"v(i)\" -o xy.svg",
         ],
     },
     Page {
         path: "calc",
         details: "\
-Works on plain numbers, or on the signals of a VCD, FST, CSV or ngspice
-transient file. A measurement such as rms() reads the whole run, or the part
-from --from to --to. The same formulas work in `rsvsim plot --expr` and in the
-Calculator of rsvsim vision. Without a formula it opens a prompt with
-variables. Put formulas in quotes; one that starts with a minus goes after --.",
+Works on plain numbers, or on the signals of a VCD, FST, CSV or ngspice raw
+file. A measurement such as rms() reads the whole run, or the part from --from
+to --to. DC and AC analyses have functions of their own: bandwidth, phase
+margin, switching point, noise margins. The same formulas work in
+`rsvsim plot` and in the Calculator of rsvsim vision. Without a formula it
+opens a prompt with variables. Put formulas in quotes; one that starts with a
+minus goes after --.",
         examples: &[
             "rsvsim calc \"20*log10(2)\"",
             "rsvsim calc rc.raw \"rms(v(out))\" \"rise(v(out))\"",
+            "rsvsim calc amp.raw --analysis ac \"bw(v(out))\" \"pm(v(out)/v(in))\"",
             "rsvsim calc counter.vcd \"freq(clk)\" --from 20ns",
             "rsvsim calc --functions",
+            "rsvsim calc --define \"vov(g, s) = v(g) - v(s) - 0.45\"",
         ],
     },
     Page {
@@ -261,6 +340,21 @@ folder with your PDKs, if the circuit uses one.",
             "rsvsim spice bp.cir --plot \"v(out)\" --plot \"vp(out)\" -o bode.png",
             "rsvsim spice rc.cir --vision",
             "rsvsim spice rc.cir --backend docker",
+        ],
+    },
+    Page {
+        path: "sweep",
+        details: "\
+Runs ngspice once for every value (and every combination of several --param)
+with that value in place of the one in the circuit; the circuit's file is not
+changed. Prints a table: the .meas lines of the circuit and the --measure
+formulas for each run. In a plot or .raw file the first --param is the x
+axis, and each value of the others gives a curve.",
+        examples: &[
+            "rsvsim sweep rc.cir -p r1=1k,2k,5k -m \"tr=rise(v(out))\"",
+            "rsvsim sweep amp.cir -p cl=1p:100p:dec5 -p temp=-40,27,125 -m \"bw(v(out))\"",
+            "rsvsim sweep inv.cir -p corner=tt,ss,ff -p vdd=1.6:2:0.1 -o inv.csv",
+            "rsvsim sweep amp.cir -p m1.w=1u:10u:lin10 -m \"pm(v(out))\" -o pm.raw --vision",
         ],
     },
     Page {
