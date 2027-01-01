@@ -9,7 +9,9 @@
 //! value, two for complex). The first vector is the scale (time for a
 //! transient analysis, frequency for AC, the swept source for DC).
 
-use crate::{Sig, Val, Zs};
+use std::sync::Arc;
+
+use crate::{Changes, Sig, samples::Times};
 
 /// One analysis from a raw file.
 #[derive(Clone, Debug)]
@@ -21,13 +23,34 @@ pub struct RawPlot {
     pub complex: bool,
     /// (name, type) per vector; the first is the scale.
     pub vars: Vec<(String, String)>,
-    /// `points[i][k]`: vector `k` at point `i`; complex values keep only
-    /// the real part here, `imag` holds the imaginary parts.
-    pub points: Vec<Vec<f64>>,
-    pub imag: Vec<Vec<f64>>,
+    /// The values of each vector; complex values keep only the real part
+    /// here, `imag` holds the imaginary parts.
+    pub columns: Vec<Column>,
+    pub imag: Vec<Column>,
+}
+
+/// The values of a vector. Signals made from it share them.
+pub type Column = Arc<Vec<f64>>;
+
+/// Columns from rows, each with a value for every vector.
+pub fn columns(rows: &[Vec<f64>]) -> Vec<Column> {
+    let n = rows.first().map_or(0, Vec::len);
+    let at = |r: &Vec<f64>, k: usize| r.get(k).copied().unwrap_or(f64::NAN);
+    (0..n)
+        .map(|k| Arc::new(rows.iter().map(|r| at(r, k)).collect()))
+        .collect()
 }
 
 impl RawPlot {
+    /// How many points it has.
+    pub fn len(&self) -> usize {
+        self.columns.first().map_or(0, |c| c.len())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
     /// Which analysis and when it ran, as a heading:
     /// `Transient analysis @2025-12-25 10:31:02`.
     pub fn about(&self) -> String {
@@ -56,18 +79,19 @@ impl RawPlot {
             self.name,
             if self.complex { "complex" } else { "real" },
             self.vars.len(),
-            self.points.len()
+            self.len()
         );
         for (k, (name, kind)) in self.vars.iter().enumerate() {
             s.push_str(&format!("\t{k}\t{name}\t{kind}\n"));
         }
         s.push_str("Values:\n");
-        for (i, row) in self.points.iter().enumerate() {
+        for i in 0..self.len() {
             s.push_str(&format!(" {i}"));
-            for (k, v) in row.iter().enumerate() {
+            for (k, c) in self.columns.iter().enumerate() {
+                let v = c.get(i).unwrap_or(&f64::NAN);
                 s.push_str(&format!("\t{v:e}"));
                 if self.complex {
-                    let im = self.imag.get(i).and_then(|r| r.get(k));
+                    let im = self.imag.get(k).and_then(|c| c.get(i));
                     s.push_str(&format!(",{:e}", im.unwrap_or(&0.0)));
                 }
                 s.push('\n');
@@ -78,28 +102,19 @@ impl RawPlot {
 
     /// The vectors (not the scale) as analog signals over time.
     pub fn signals(&self) -> Vec<Sig> {
-        let times: Vec<Zs> = self
-            .points
-            .iter()
-            .map(|p| {
-                let t = p.first().copied().unwrap_or(0.0).max(0.0);
-                (t * 1e21).round() as Zs
-            })
-            .collect();
+        let Some((time, rest)) = self.columns.split_first() else {
+            return Vec::new();
+        };
         self.vars
             .iter()
-            .enumerate()
             .skip(1)
-            .map(|(k, (name, _))| Sig {
+            .zip(rest)
+            .map(|((name, _), values)| Sig {
                 name: display_name(name),
-                changes: self
-                    .points
-                    .iter()
-                    .zip(&times)
-                    .map(|(p, t)| {
-                        (*t, Val::Real(p.get(k).copied().unwrap_or(f64::NAN)))
-                    })
-                    .collect(),
+                changes: Changes::samples(
+                    Times::Seconds(time.clone()),
+                    values.clone(),
+                ),
                 linear: true,
             })
             .collect()
@@ -166,7 +181,7 @@ fn parse_plot(
         name: String::new(),
         complex: false,
         vars: Vec::new(),
-        points: Vec::new(),
+        columns: Vec::new(),
         imag: Vec::new(),
     };
     let (mut nvars, mut npoints) = (None::<usize>, None::<usize>);
@@ -234,6 +249,14 @@ fn parse_plot(
     }
 }
 
+fn shared(columns: Vec<Vec<f64>>) -> Vec<Column> {
+    let whole = |mut c: Vec<f64>| {
+        c.shrink_to_fit();
+        Arc::new(c)
+    };
+    columns.into_iter().map(whole).collect()
+}
+
 fn read_ascii(
     bytes: &[u8],
     mut pos: usize,
@@ -241,6 +264,8 @@ fn read_ascii(
     npoints: usize,
 ) -> Result<usize, String> {
     let n = plot.vars.len();
+    let mut re: Vec<Vec<f64>> = vec![Vec::new(); n];
+    let mut im = re.clone();
     let mut token = || -> Option<String> {
         while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
             pos += 1;
@@ -261,8 +286,7 @@ fn read_ascii(
                 "expected the index of point {i}, found `{idx}`"
             ));
         }
-        let (mut re, mut im) = (Vec::with_capacity(n), Vec::new());
-        for k in 0..n {
+        for (k, (re, im)) in re.iter_mut().zip(&mut im).enumerate() {
             let t = token().ok_or_else(|| {
                 format!("the data ends at point {i}, vector {k}")
             })?;
@@ -278,10 +302,10 @@ fn read_ascii(
                 im.push(m.and_then(|m| m.parse().ok()).unwrap_or(0.0));
             }
         }
-        plot.points.push(re);
-        if plot.complex {
-            plot.imag.push(im);
-        }
+    }
+    plot.columns = shared(re);
+    if plot.complex {
+        plot.imag = shared(im);
     }
     Ok(pos)
 }
@@ -304,22 +328,16 @@ fn read_binary(
     let f = |at: usize| {
         f64::from_le_bytes(bytes[at..at + 8].try_into().unwrap_or([0; 8]))
     };
-    let mut at = pos;
-    for _ in 0..npoints {
-        let (mut re, mut im) = (Vec::with_capacity(n), Vec::new());
-        for _ in 0..n {
-            re.push(f(at));
-            if plot.complex {
-                im.push(f(at + 8));
-            }
-            at += per;
-        }
-        plot.points.push(re);
-        if plot.complex {
-            plot.imag.push(im);
-        }
+    // one vector after the other, straight into its column
+    let column = |k: usize, part: usize| -> Column {
+        let first = pos + k * per + part;
+        Arc::new((0..npoints).map(|i| f(first + i * n * per)).collect())
+    };
+    plot.columns = (0..n).map(|k| column(k, 0)).collect();
+    if plot.complex {
+        plot.imag = (0..n).map(|k| column(k, 8)).collect();
     }
-    Ok(at)
+    Ok(pos + need)
 }
 
 /// `DC transfer characteristic` is `DC analysis`; others keep their words.
@@ -384,6 +402,7 @@ pub fn read_transient(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::Val;
 
     pub const ASCII: &str = "Title: * rc test
 Date: Thu Dec 24 10:00:00  2026
@@ -468,8 +487,8 @@ Values:
         assert_eq!(s.len(), 2);
         assert_eq!(s[0].name, "v(out)");
         assert!(s[0].linear);
-        assert_eq!(s[0].changes[1].0, 1_000_000_000_000); // 1 ns in zs
-        assert_eq!(s[1].changes[0].1, Val::Real(-1e-3));
+        assert_eq!(s[0].changes.time(1), Some(1_000_000_000_000)); // 1 ns in zs
+        assert_eq!(s[1].changes.value(0), Some(Val::Real(-1e-3)));
         assert_eq!(display_name("v1#branch"), "i(v1)");
         assert_eq!(display_name("v(out)"), "v(out)");
     }
@@ -479,7 +498,7 @@ Values:
         let p = parse(&binary()).unwrap();
         assert_eq!(p.len(), 2);
         assert!(p[0].complex && !p[0].is_transient());
-        assert_eq!(p[0].imag[0][1], -0.5);
+        assert_eq!(p[0].imag[1][0], -0.5);
         assert!(p[1].is_transient());
         let a = parse(ASCII.as_bytes()).unwrap()[0].signals();
         let b = p[1].signals();

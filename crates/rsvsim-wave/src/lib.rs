@@ -20,6 +20,7 @@ pub mod meter;
 pub mod param;
 pub mod plot;
 pub mod raw;
+pub mod samples;
 pub mod spectrum;
 pub mod spice_meas;
 pub mod sweep;

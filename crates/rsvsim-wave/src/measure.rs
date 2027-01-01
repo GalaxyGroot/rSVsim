@@ -51,19 +51,20 @@ impl Wave {
     pub fn new(sig: &Sig, from: Zs, to: Zs) -> Result<Wave, String> {
         let mut segs = Vec::new();
         let c = &sig.changes;
-        let first = c.partition_point(|(t, _)| *t <= from).max(1) - 1;
-        for (i, (t, v)) in c.iter().enumerate().skip(first) {
-            if *t >= to {
+        let first = c.partition_point(|t| t <= from).max(1) - 1;
+        let mut rest = c.after(first).peekable();
+        while let Some((t, v)) = rest.next() {
+            if t >= to {
                 break;
             }
-            let next = c.get(i + 1);
+            let next = rest.peek();
             let end = match next {
                 Some((n, _)) => *n,
                 None if sig.linear => break, // nothing after the last sample
                 None => to,
             };
-            let (a, b) = ((*t).max(from), end.min(to));
-            let Some(y0) = known(v).filter(|_| b > a) else {
+            let (a, b) = (t.max(from), end.min(to));
+            let Some(y0) = known(&v).filter(|_| b > a) else {
                 continue;
             };
             let (ya, yb) = if sig.linear {
@@ -73,9 +74,8 @@ impl Wave {
                     continue;
                 };
                 // exact at the samples: two at one time are a jump
-                let at = |x: Zs| {
-                    y0 + (y1 - y0) * ((x - *t) as f64 / (n - *t) as f64)
-                };
+                let at =
+                    |x: Zs| y0 + (y1 - y0) * ((x - t) as f64 / (n - t) as f64);
                 (at(a), if b == n { y1 } else { at(b) })
             } else {
                 (y0, y0)
@@ -478,7 +478,7 @@ pub fn derivative(sig: &Sig, name: &str) -> Result<Sig, String> {
     let p: Vec<(Zs, f64)> = sig
         .changes
         .iter()
-        .filter_map(|(t, v)| Some((*t, known(v)?)))
+        .filter_map(|(t, v)| Some((t, known(&v)?)))
         .collect();
     let step = |i: usize| -> Option<(f64, f64)> {
         let (a, b) = (p.get(i)?, p.get(i + 1)?);

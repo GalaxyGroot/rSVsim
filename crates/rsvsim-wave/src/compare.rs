@@ -114,7 +114,7 @@ fn number(v: &Val) -> Option<f64> {
     v.as_f64().filter(|y| y.is_finite())
 }
 
-fn same(a: Option<&Val>, b: Option<&Val>, tol: f64) -> bool {
+fn same(a: &Option<Val>, b: &Option<Val>, tol: f64) -> bool {
     match (a, b) {
         (Some(x), Some(y)) => match (x.as_u128(), y.as_u128()) {
             (Some(p), Some(q)) => p == q,
@@ -137,7 +137,7 @@ fn time(t: Zs) -> Time {
 
 /// The last change at or before `t`.
 fn index(s: &Sig, t: Time) -> Option<usize> {
-    s.changes.partition_point(|c| time(c.0) <= t).checked_sub(1)
+    s.changes.partition_point(|c| time(c) <= t).checked_sub(1)
 }
 
 /// A value over an interval: at its start and its end.
@@ -155,12 +155,12 @@ fn line(s: &Sig, t0: Time, t1: Time) -> Option<Line> {
         None => return None,
     };
     let (ta, va) = s.changes.get(i)?;
-    let ya = number(va)?;
+    let ya = number(&va)?;
     let Some((tb, vb)) = s.changes.get(i + 1).filter(|_| s.linear) else {
         return Some((ya, ya));
     };
-    let yb = number(vb)?;
-    let (ta, tb) = (time(*ta), time(*tb));
+    let yb = number(&vb)?;
+    let (ta, tb) = (time(ta), time(tb));
     let at = |t: Time| {
         if tb <= ta {
             return yb;
@@ -191,12 +191,12 @@ impl<'a> Extremes<'a> {
     /// Of the samples in `[from, to]`: (smallest, largest).
     fn window(&mut self, from: Time, to: Time) -> Option<(f64, f64)> {
         while let Some((t, v)) = self.sig.changes.get(self.next) {
-            let t = time(*t);
+            let t = time(t);
             if t > to {
                 break;
             }
             self.next += 1;
-            let Some(y) = number(v) else { continue };
+            let Some(y) = number(&v) else { continue };
             while self.high.back().is_some_and(|h| h.1 <= y) {
                 self.high.pop_back();
             }
@@ -248,9 +248,9 @@ fn breaks(a: &Sig, b: &Sig, from: Time, to: Time, dt: Time) -> Vec<Time> {
     let shifts: &[Time] = if dt == 0 { &[0] } else { &[-dt, 0, dt] };
     let mut out: Vec<Time> = a
         .changes
-        .iter()
-        .chain(&b.changes)
-        .flat_map(|c| shifts.iter().map(move |s| time(c.0) + s))
+        .times()
+        .chain(b.changes.times())
+        .flat_map(|c| shifts.iter().map(move |s| time(c) + s))
         .filter(|t| *t > from && *t < to)
         .collect();
     out.extend([from, to]);
@@ -318,14 +318,14 @@ pub fn differences(
     let allowed = tol.allowed(a, false);
     // `x` at a time is a value `y` has within the time tolerance
     let fits = |x: &Sig, y: &Sig, t: Time| {
-        let v = index(x, t).map(|i| &x.changes[i].1);
+        let v = index(x, t).and_then(|i| x.changes.value(i));
         let (first, last) = (index(y, t - dt), index(y, t + dt));
         if first.is_none() && v.is_none() {
             return true;
         }
         let Some(last) = last else { return false };
         (first.unwrap_or(0)..=last)
-            .any(|i| same(v, y.changes.get(i).map(|c| &c.1), allowed))
+            .any(|i| same(&v, &y.changes.value(i), allowed))
     };
     let differ = |t: Time| !fits(a, b, t) || !fits(b, a, t);
     for (t0, t1) in intervals {

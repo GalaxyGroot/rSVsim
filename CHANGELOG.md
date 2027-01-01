@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.17
+
+- Waveforms take much less memory: a 48 MB raw file with two signals needs 184 MB in the window instead of 388 MB, and
+  CSV, VCD and FST files gain as well. Opening them and zooming no longer needs more for a moment.
+
 ## 0.1.16
 
 - `rsvsim vision`: the Spectrum and Eye panels calculate when **Run** is pressed, not by themselves, and **Reset**

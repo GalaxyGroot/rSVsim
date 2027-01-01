@@ -6,11 +6,11 @@
 
 use std::{
     collections::HashMap,
-    ops::{Deref, DerefMut},
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
+pub use crate::samples::{Bits, Changes};
+use crate::samples::{Times, Values};
 use wellen::{SignalRef, SignalValue, TimescaleUnit, simple::Waveform};
 
 /// Absolute time in zeptoseconds (1e-21 s), so traces with different
@@ -83,7 +83,7 @@ pub fn format_time(zs: Zs) -> String {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Val {
     /// Bits, most significant first: `0`, `1`, `x`, `z`, ...
-    Bits(String),
+    Bits(Bits),
     Real(f64),
     Text(String),
 }
@@ -93,16 +93,16 @@ impl Val {
         match v {
             SignalValue::Real(r) => Val::Real(r),
             SignalValue::String(s) => Val::Text(s.to_string()),
-            other => Val::Bits(other.to_bit_string().unwrap_or_default()),
+            other => {
+                Val::Bits(other.to_bit_string().unwrap_or_default().into())
+            }
         }
     }
 
     /// The value as a number, when it has only 0/1 bits and fits.
     pub fn as_u128(&self) -> Option<u128> {
         match self {
-            Val::Bits(b) if !b.is_empty() && b.len() <= 128 => {
-                u128::from_str_radix(b, 2).ok()
-            }
+            Val::Bits(b) => b.as_u128(),
             _ => None,
         }
     }
@@ -121,60 +121,12 @@ impl Val {
         match self {
             Val::Real(r) => r.to_string(),
             Val::Text(s) => format!("{s:?}"),
-            Val::Bits(b) if b.len() == 1 => b.clone(),
+            Val::Bits(b) if b.len() == 1 => b.to_string(),
             Val::Bits(b) => match self.as_u128() {
                 Some(n) => format!("{}'h{n:x} ({n})", b.len()),
                 None => format!("{}'b{b}", b.len()),
             },
         }
-    }
-}
-
-/// A signal's values in time order. Copies share the data, so a signal that
-/// is shown takes no more memory than the file it comes from; writing to one
-/// copies the data first if others use it.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Changes(Arc<Vec<(Zs, Val)>>);
-
-impl Changes {
-    /// Whether both are the same data in memory.
-    pub fn shares(&self, other: &Changes) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-impl Deref for Changes {
-    type Target = Vec<(Zs, Val)>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl DerefMut for Changes {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        Arc::make_mut(&mut self.0)
-    }
-}
-
-impl From<Vec<(Zs, Val)>> for Changes {
-    fn from(v: Vec<(Zs, Val)>) -> Self {
-        Changes(Arc::new(v))
-    }
-}
-
-impl FromIterator<(Zs, Val)> for Changes {
-    fn from_iter<I: IntoIterator<Item = (Zs, Val)>>(it: I) -> Self {
-        it.into_iter().collect::<Vec<_>>().into()
-    }
-}
-
-impl<'a> IntoIterator for &'a Changes {
-    type Item = &'a (Zs, Val);
-    type IntoIter = std::slice::Iter<'a, (Zs, Val)>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.0.iter()
     }
 }
 
@@ -190,17 +142,16 @@ pub struct Sig {
 
 impl Sig {
     /// The value at `t`: the last change at or before it.
-    pub fn at(&self, t: Zs) -> Option<&Val> {
-        let n = self.changes.partition_point(|(ct, _)| *ct <= t);
-        n.checked_sub(1).map(|i| &self.changes[i].1)
+    pub fn at(&self, t: Zs) -> Option<Val> {
+        let n = self.changes.partition_point(|ct| ct <= t);
+        self.changes.value(n.checked_sub(1)?)
     }
 
     /// Change times in `(from, to]`.
     fn times_after(&self, from: Zs, to: Zs) -> impl Iterator<Item = Zs> + '_ {
-        let start = self.changes.partition_point(|(t, _)| *t <= from);
-        self.changes[start..]
-            .iter()
-            .map(|(t, _)| *t)
+        let start = self.changes.partition_point(|t| t <= from);
+        (start..self.changes.len())
+            .filter_map(|i| self.changes.time(i))
             .take_while(move |t| *t <= to)
     }
 }
@@ -228,7 +179,7 @@ pub fn first_true(expr: &Expr, sigs: &[Sig], from: Zs, to: Zs) -> Option<Zs> {
             by_name
                 .get(name)
                 .and_then(|s| s.at(*t))
-                .and_then(Val::as_u128)
+                .and_then(|v| v.as_u128())
         })
     })
 }
@@ -244,7 +195,7 @@ pub fn first_difference(
 ) -> Option<Difference> {
     event_times(&[a, b], from, to).into_iter().find_map(|t| {
         let (va, vb) = (a.at(t), b.at(t));
-        (va != vb).then(|| (t, va.cloned(), vb.cloned()))
+        (va != vb).then_some((t, va, vb))
     })
 }
 
@@ -335,19 +286,20 @@ impl Trace {
         let sigs = refs
             .into_iter()
             .map(|(name, r)| {
-                let changes = self
+                let mut ticks = Vec::new();
+                let mut values = Values::default();
+                for (i, v) in self
                     .wave
                     .get_signal(r)
-                    .map(|s| {
-                        s.iter_changes()
-                            .map(|(i, v)| {
-                                let t =
-                                    times.get(i as usize).copied().unwrap_or(0);
-                                (Zs::from(t) * self.unit, Val::from_wellen(v))
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                    .iter()
+                    .flat_map(|s| s.iter_changes())
+                {
+                    ticks.push(times.get(i as usize).copied().unwrap_or(0));
+                    values.push(Val::from_wellen(v));
+                }
+                ticks.shrink_to_fit();
+                let ticks = Times::Ticks(ticks.into(), self.unit);
+                let changes = Changes::new(ticks, values);
                 Sig {
                     name,
                     changes,
@@ -459,8 +411,8 @@ mod tests {
         assert_eq!(first("a==2", 0), None);
         assert_eq!(first("a==2 || b", 0), Some(25 * NS));
         // values hold until the next change
-        assert_eq!(sigs[0].at(29 * NS), Some(&Val::Bits("11".into())));
-        assert_eq!(sigs[1].at(0), Some(&Val::Bits("0".into())));
+        assert_eq!(sigs[0].at(29 * NS), Some(Val::Bits("11".into())));
+        assert_eq!(sigs[1].at(0), Some(Val::Bits("0".into())));
     }
 
     #[test]

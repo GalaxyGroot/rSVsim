@@ -173,7 +173,7 @@ fn val_json(v: Option<&wavedata::Val>) -> serde_json::Value {
     match v {
         None => serde_json::Value::Null,
         Some(wavedata::Val::Bits(b)) => {
-            json!({ "bits": b, "value": v.and_then(|v| v.as_u128()).map(|n| n.to_string()), "text": v.map(|v| v.show()) })
+            json!({ "bits": b.to_string(), "value": v.and_then(|v| v.as_u128()).map(|n| n.to_string()), "text": v.map(|v| v.show()) })
         }
         Some(other) => json!({ "text": other.show() }),
     }
@@ -245,7 +245,7 @@ pub fn query(g: Global, o: QueryOpts) -> CmdResult {
         names.dedup();
         let sigs = trace.load(&names);
         let found = wavedata::first_true(&expr, &sigs, from, to);
-        let values: Vec<(&Sig, Option<&wavedata::Val>)> = sigs
+        let values: Vec<(&Sig, Option<wavedata::Val>)> = sigs
             .iter()
             .map(|s| (s, found.and_then(|t| s.at(t))))
             .collect();
@@ -257,14 +257,14 @@ pub fn query(g: Global, o: QueryOpts) -> CmdResult {
                 "found": found.is_some(),
                 "time": found.map(format_time),
                 "time_fs": found.map(fs),
-                "values": values.iter().map(|(s, v)| json!({ "signal": s.name, "value": val_json(*v) })).collect::<Vec<_>>(),
+                "values": values.iter().map(|(s, v)| json!({ "signal": s.name, "value": val_json(v.as_ref()) })).collect::<Vec<_>>(),
             }));
         } else {
             match found {
                 Some(t) => {
                     println!("`{cond}` is first true at {}", format_time(t));
                     for (s, v) in &values {
-                        println!("  {} = {}", s.name, shown(*v));
+                        println!("  {} = {}", s.name, shown(v.as_ref()));
                     }
                 }
                 None => println!(
@@ -298,25 +298,20 @@ pub fn query(g: Global, o: QueryOpts) -> CmdResult {
         if g.json {
             print_json(&json!({
                 "ok": true, "file": path, "signal": signal,
-                "time": format_time(t), "time_fs": fs(t), "value": val_json(v),
+                "time": format_time(t), "time_fs": fs(t), "value": val_json(v.as_ref()),
             }));
         } else {
-            println!("{signal} = {} at {}", shown(v), format_time(t));
+            println!("{signal} = {} at {}", shown(v.as_ref()), format_time(t));
         }
         return Ok(ExitCode::SUCCESS);
     }
 
     // --changes (the default): the value at `from`, then each change.
-    let mut rows: Vec<(Zs, &wavedata::Val)> = Vec::new();
+    let mut rows: Vec<(Zs, wavedata::Val)> = Vec::new();
     if let Some(v) = sig.at(from) {
         rows.push((from, v));
     }
-    rows.extend(
-        sig.changes
-            .iter()
-            .filter(|(t, _)| *t > from && *t <= to)
-            .map(|(t, v)| (*t, v)),
-    );
+    rows.extend(sig.changes.iter().filter(|(t, _)| *t > from && *t <= to));
     if g.json {
         print_json(&json!({
             "ok": true, "file": path, "signal": signal,
@@ -375,7 +370,7 @@ fn value_at(s: &Sig, t: Zs) -> Option<wavedata::Val> {
     if s.linear {
         plot::value_at(s, t).map(wavedata::Val::Real)
     } else {
-        s.at(t).cloned()
+        s.at(t)
     }
 }
 
@@ -1388,7 +1383,7 @@ fn points(s: &Sig) -> Vec<(f64, f64)> {
     let mut out: Vec<(f64, f64)> = Vec::new();
     for (t, v) in &s.changes {
         let Some(y) = v.as_f64() else { continue };
-        let t = wavedata::measure::seconds(*t);
+        let t = wavedata::measure::seconds(t);
         if let Some(last) = out.last().filter(|_| !s.linear) {
             out.push((t, last.1));
         }

@@ -437,7 +437,7 @@ fn fit(source: &Source, end: Zs) -> View {
         && let Some(start) = sigs
             .iter()
             .filter(|s| s.linear)
-            .filter_map(|s| s.changes.first().map(|c| c.0))
+            .filter_map(|s| s.changes.time(0))
             .min()
         && start < end
     {
@@ -1729,11 +1729,11 @@ impl Model {
     /// The change of lane `i` nearest to `t`, if within `tol` zs.
     pub fn snap(&self, i: usize, t: f64, tol: f64) -> Option<Zs> {
         let sig = self.sigs.get(&self.lanes.get(i)?.name)?;
-        let k = sig.changes.partition_point(|(ct, _)| (*ct as f64) < t);
+        let k = sig.changes.partition_point(|ct| (ct as f64) < t);
         [k.checked_sub(1), Some(k)]
             .into_iter()
             .flatten()
-            .filter_map(|k| sig.changes.get(k).map(|c| c.0))
+            .filter_map(|k| sig.changes.time(k))
             .map(|ct| (ct, (ct as f64 - t).abs()))
             .filter(|(_, d)| *d <= tol)
             .min_by(|a, b| a.1.total_cmp(&b.1))
@@ -1744,13 +1744,11 @@ impl Model {
     pub fn edge(&self, i: usize, t: Zs, forward: bool) -> Option<Zs> {
         let sig = self.sigs.get(&self.lanes.get(i)?.name)?;
         if forward {
-            let k = sig.changes.partition_point(|(ct, _)| *ct <= t);
-            sig.changes.get(k).map(|c| c.0)
+            let k = sig.changes.partition_point(|ct| ct <= t);
+            sig.changes.time(k)
         } else {
-            let k = sig.changes.partition_point(|(ct, _)| *ct < t);
-            k.checked_sub(1)
-                .and_then(|k| sig.changes.get(k))
-                .map(|c| c.0)
+            let k = sig.changes.partition_point(|ct| ct < t);
+            sig.changes.time(k.checked_sub(1)?)
         }
     }
 
@@ -1898,7 +1896,7 @@ pub fn lane_value(sig: &Sig, t: Zs, style: Style, unit: &str) -> String {
             unit => rsvsim_wave::xy::si(v, unit),
         };
     }
-    show_value(sig.at(t), style)
+    show_value(sig.at(t).as_ref(), style)
 }
 
 /// Real numbers (a voltage, a current), not logic values.
@@ -2065,10 +2063,12 @@ mod tests {
             linear: false,
         };
         assert_eq!(resolve_style(&s, Style::Auto), Style::Analog);
-        s.changes[1].1 = Val::Bits("0101".into());
-        s.changes.truncate(2);
+        let second = |v: &str| {
+            vec![(0, Val::Bits("x".into())), (5, Val::Bits(v.into()))]
+        };
+        s.changes = second("0101").into();
         assert_eq!(resolve_style(&s, Style::Auto), Style::Hex);
-        s.changes[1].1 = Val::Bits("1".into());
+        s.changes = second("1").into();
         assert_eq!(resolve_style(&s, Style::Auto), Style::Digital);
     }
 
@@ -2240,7 +2240,8 @@ mod tests {
         let Source::Samples { sigs, .. } = &m.source else {
             panic!("a CSV has samples");
         };
-        assert!(sigs[0].changes.shares(&m.sigs["a"].changes));
+        let shown = &m.sigs["a"].changes;
+        assert_eq!(sigs[0].changes.place(), shown.place());
     }
 
     #[test]

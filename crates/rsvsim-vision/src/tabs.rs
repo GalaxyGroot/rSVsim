@@ -273,7 +273,7 @@ fn entry(file: &Path) -> Result<Entry, String> {
                     format!("{name} ({})", twins + 1)
                 },
                 date: date.to_string(),
-                drawable: p.points.len() > 1,
+                drawable: p.len() > 1,
             });
         }
     } else if !file.is_file() {

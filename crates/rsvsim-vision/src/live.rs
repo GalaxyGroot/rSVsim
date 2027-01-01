@@ -13,7 +13,7 @@ use std::{
     thread,
 };
 
-use rsvsim_wave::{Changes, Sig, Val, Zs, history};
+use rsvsim_wave::{Sig, Val, Zs, history};
 use serde_json::Value;
 
 /// What the start-up header says about the console.
@@ -155,6 +155,20 @@ pub fn parse_event(line: &str) -> Option<Event> {
     })
 }
 
+/// What a signal did so far: a list, because it grows and is cut back.
+pub struct Hist {
+    name: String,
+    changes: Vec<(Zs, Val)>,
+}
+
+impl Hist {
+    /// The value at `t`: the last change at or before it.
+    pub fn at(&self, t: Zs) -> Option<&Val> {
+        let n = self.changes.partition_point(|(ct, _)| *ct <= t);
+        self.changes.get(n.checked_sub(1)?).map(|c| &c.1)
+    }
+}
+
 /// The debugger's state as the window sees it, without the process (so it
 /// can be tested with events alone).
 pub struct State {
@@ -163,7 +177,7 @@ pub struct State {
     pub signals: Vec<(String, u32)>,
     pub sources: Vec<PathBuf>,
     /// Every signal's changes so far, in `signals` order.
-    pub hist: Vec<Sig>,
+    pub hist: Vec<Hist>,
     pub time: u64,
     pub slot: u64,
     pub running: bool,
@@ -190,10 +204,9 @@ impl State {
     ) -> Self {
         let hist = signals
             .iter()
-            .map(|(n, _)| Sig {
+            .map(|(n, _)| Hist {
                 name: n.clone(),
-                changes: Changes::default(),
-                linear: false,
+                changes: Vec::new(),
             })
             .collect();
         State {
@@ -213,6 +226,18 @@ impl State {
             dirty: true,
             stopped: false,
         }
+    }
+
+    /// The signals so far, for the window.
+    pub fn sigs(&self) -> Vec<Sig> {
+        self.hist
+            .iter()
+            .map(|h| Sig {
+                name: h.name.clone(),
+                changes: h.changes.iter().cloned().collect(),
+                linear: false,
+            })
+            .collect()
     }
 
     pub fn now(&self) -> Zs {
@@ -290,7 +315,7 @@ impl State {
                         continue;
                     };
                     let tz = Zs::from(t) * self.unit;
-                    let v = Val::Bits(bits);
+                    let v = Val::Bits(bits.into());
                     match sig.changes.last_mut() {
                         Some(last) if last.0 == tz => last.1 = v,
                         Some(last) if last.0 > tz => {

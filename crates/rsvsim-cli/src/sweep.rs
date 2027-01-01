@@ -182,7 +182,7 @@ fn to_plot(
         .map(|s| (word(&s.name), "notype".into()))
         .collect();
     vars.extend(names.iter().zip(units).map(|(n, u)| (word(n), kind(u))));
-    let points = runs
+    let points: Vec<Vec<f64>> = runs
         .iter()
         .zip(rows)
         .map(|(w, r)| {
@@ -200,7 +200,7 @@ fn to_plot(
         name: "Parameter sweep".into(),
         complex: false,
         vars,
-        points,
+        columns: raw::columns(&points),
         imag: Vec::new(),
     }
 }

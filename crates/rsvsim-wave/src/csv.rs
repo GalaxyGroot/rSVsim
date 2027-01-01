@@ -7,9 +7,9 @@
 //! `t(us)`, `time [ps]`) or else from the caller. Every column becomes a
 //! `linear` signal of `Val::Real` samples.
 
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
-use crate::{Changes, Sig, Val, Zs};
+use crate::{Changes, Sig, Zs, samples::Times};
 
 const UNITS: [(&str, u32); 6] = [
     ("s", 21),
@@ -73,7 +73,13 @@ fn split(line: &str, d: char) -> Vec<String> {
 }
 
 /// Data rows: (line index, cells).
-type Rows = Vec<(usize, Vec<String>)>;
+/// A column while it is read: its values, and their times where it has empty
+/// cells.
+#[derive(Default)]
+struct Cells {
+    values: Vec<f64>,
+    times: Option<Vec<Zs>>,
+}
 
 /// Parse CSV text. `default_unit`: zs per time unit when the header names
 /// none.
@@ -94,31 +100,19 @@ pub fn parse(text: &str, default_unit: Zs) -> Result<Vec<Sig>, String> {
         );
     }
     let has_header = head[0].parse::<f64>().is_err();
-    let (names, unit, mut rows): (Vec<String>, Zs, Rows) = if has_header {
-        (
-            head[1..].to_vec(),
-            header_unit(&head[0]).unwrap_or(default_unit),
-            Vec::new(),
-        )
+    let (names, unit): (Vec<String>, Zs) = if has_header {
+        let unit = header_unit(&head[0]).unwrap_or(default_unit);
+        (head[1..].to_vec(), unit)
     } else {
-        (
-            (1..head.len()).map(|i| format!("col{i}")).collect(),
-            default_unit,
-            vec![(0, head.clone())],
-        )
+        let names = (1..head.len()).map(|i| format!("col{i}"));
+        (names.collect(), default_unit)
     };
-    rows.extend(lines.map(|(i, l)| (i, cells(l))));
-    let mut sigs: Vec<Sig> = names
-        .iter()
-        .map(|n| Sig {
-            name: n.clone(),
-            changes: Changes::default(),
-            linear: true,
-        })
-        .collect();
-    let mut last_t: Zs = 0;
-    for (i, row) in rows {
-        let line = i + 1;
+    let mut columns: Vec<Cells> =
+        names.iter().map(|_| Cells::default()).collect();
+    let mut times: Vec<Zs> = Vec::new();
+    let data = (!has_header).then_some((0, first)).into_iter().chain(lines);
+    for (i, text) in data {
+        let (line, row) = (i + 1, cells(text));
         let t: f64 =
             row.first().and_then(|c| c.parse().ok()).ok_or_else(|| {
                 format!(
@@ -130,25 +124,39 @@ pub fn parse(text: &str, default_unit: Zs) -> Result<Vec<Sig>, String> {
             return Err(format!("line {line}: times must be 0 or more"));
         }
         let zs = (t * unit as f64).round() as Zs;
-        if zs < last_t {
+        if times.last().is_some_and(|last| zs < *last) {
             return Err(format!("line {line}: times must not go backwards"));
         }
-        last_t = zs;
-        for (k, sig) in sigs.iter_mut().enumerate() {
-            let Some(cell) = row.get(k + 1) else { continue };
+        for (k, (name, c)) in names.iter().zip(&mut columns).enumerate() {
+            let cell = row.get(k + 1).map_or("", String::as_str);
             if cell.is_empty() {
+                // from here on it has times of its own
+                c.times.get_or_insert_with(|| times.clone());
                 continue;
             }
             let v: f64 = cell.parse().map_err(|_| {
                 format!(
-                    "line {line}: `{cell}` in column {} is not a number",
-                    sig.name
+                    "line {line}: `{cell}` in column {name} is not a number"
                 )
             })?;
-            sig.changes.push((zs, Val::Real(v)));
+            c.values.push(v);
+            if let Some(own) = &mut c.times {
+                own.push(zs);
+            }
         }
+        times.push(zs);
     }
-    Ok(sigs)
+    let times = Times::from(times);
+    let sig = |(name, mut c): (String, Cells)| {
+        c.values.shrink_to_fit();
+        let times = c.times.map_or_else(|| times.clone(), Times::from);
+        Sig {
+            name,
+            changes: Changes::samples(times, Arc::new(c.values)),
+            linear: true,
+        }
+    };
+    Ok(names.into_iter().zip(columns).map(sig).collect())
 }
 
 pub fn read(path: &Path, default_unit: Zs) -> Result<Vec<Sig>, String> {
@@ -160,6 +168,7 @@ pub fn read(path: &Path, default_unit: Zs) -> Result<Vec<Sig>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Val;
 
     const NS: Zs = 1_000_000_000_000;
 
@@ -173,16 +182,16 @@ mod tests {
         assert_eq!(s.len(), 2);
         assert_eq!(s[0].name, "v(out)");
         assert!(s[0].linear);
-        assert_eq!(s[0].changes[1], (500 * NS, Val::Real(1.25)));
+        assert_eq!(s[0].changes.get(1), Some((500 * NS, Val::Real(1.25))));
         let s = parse("t (ps)\tx\n10\t1\n", NS).unwrap();
-        assert_eq!(s[0].changes[0].0, 10_000_000_000);
+        assert_eq!(s[0].changes.time(0), Some(10_000_000_000));
     }
 
     #[test]
     fn no_header_uses_the_default_unit() {
         let s = parse("0,1\n5,2\n", NS).unwrap();
         assert_eq!(s[0].name, "col1");
-        assert_eq!(s[0].changes[1].0, 5 * NS);
+        assert_eq!(s[0].changes.time(1), Some(5 * NS));
     }
 
     #[test]

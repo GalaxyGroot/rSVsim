@@ -125,7 +125,7 @@ pub fn resolve_style(sig: &Sig, style: Style) -> Style {
         }
         // (a calculated signal can start with an unknown value)
         let first = || sig.changes.iter().take(100).map(|(_, v)| v);
-        let one_bit = |v: &Val| matches!(v, Val::Bits(b) if b.len() == 1);
+        let one_bit = |v: Val| matches!(v, Val::Bits(b) if b.len() == 1);
         if sig.linear || first().any(|v| matches!(v, Val::Real(_))) {
             Style::Analog
         } else if !sig.changes.is_empty() && first().all(one_bit) {
@@ -208,23 +208,29 @@ pub fn tick_step(span: Zs, n: u128) -> Zs {
         .unwrap_or(10 * mag)
 }
 
-/// The value segments of `sig` in `[from, to]`: (start, end, value).
-pub fn segments(sig: &Sig, from: Zs, to: Zs) -> Vec<(Zs, Zs, Option<&Val>)> {
-    let mut out = Vec::new();
-    let mut t0 = from;
-    let mut v = sig.at(from);
-    let start = sig.changes.partition_point(|(t, _)| *t <= from);
-    for (t, nv) in &sig.changes[start..] {
-        if *t > to {
-            break;
-        }
-        out.push((t0, *t, v));
-        t0 = *t;
-        v = Some(nv);
-    }
-    out.push((t0, to, v));
-    out.retain(|(a, b, _)| b > a || (from == to));
-    out
+/// The value segments of `sig` in `[from, to]`: (start, end, value). They
+/// are made one at a time: a list would take more memory than the signal.
+pub fn segments(
+    sig: &Sig,
+    from: Zs,
+    to: Zs,
+) -> impl Iterator<Item = (Zs, Zs, Option<Val>)> + Clone {
+    let start = sig.changes.partition_point(|t| t <= from);
+    let first = (from, sig.at(from));
+    let inside = sig
+        .changes
+        .after(start)
+        .take_while(move |(t, _)| *t <= to)
+        .map(|(t, v)| (t, Some(v)));
+    let ends = (start..sig.changes.len())
+        .filter_map(|i| sig.changes.time(i))
+        .take_while(move |t| *t <= to)
+        .chain(std::iter::once(to));
+    std::iter::once(first)
+        .chain(inside)
+        .zip(ends)
+        .map(|((a, v), b)| (a, b, v))
+        .filter(move |(a, b, _)| b > a || from == to)
 }
 
 /// The unit a SPICE name implies: `v(out)` is in V; `i(v1)`,
@@ -255,7 +261,7 @@ pub fn unit_of(name: &str) -> &'static str {
 /// The number `sig` has at `t`: between two samples of a continuous signal
 /// a point on the straight line that joins them.
 pub fn value_at(sig: &Sig, t: Zs) -> Option<f64> {
-    let k = sig.changes.partition_point(|(ct, _)| *ct <= t);
+    let k = sig.changes.partition_point(|ct| ct <= t);
     let (t0, v0) = sig.changes.get(k.checked_sub(1)?)?;
     let v0 = v0.as_f64()?;
     if sig.linear
@@ -270,30 +276,29 @@ pub fn value_at(sig: &Sig, t: Zs) -> Option<f64> {
 
 /// The corners of `sig`'s analog curve in `[from, to]`: steps, or for a
 /// continuous signal the samples and the two ends of the window.
-pub fn curve(sig: &Sig, from: Zs, to: Zs) -> Vec<(Zs, f64)> {
-    let mut out = Vec::new();
-    let segs = segments(sig, from, to);
-    let last = segs.len().saturating_sub(1);
-    for (k, (t0, t1, v)) in segs.iter().enumerate() {
-        let Some(n) = v.and_then(Val::as_f64) else {
-            continue;
+pub fn curve(
+    sig: &Sig,
+    from: Zs,
+    to: Zs,
+) -> impl Iterator<Item = (Zs, f64)> + Clone {
+    let mut segs = segments(sig, from, to).peekable();
+    let mut first = true;
+    std::iter::from_fn(move || {
+        let (t0, t1, v) = segs.next()?;
+        let (start, end) = (std::mem::take(&mut first), segs.peek().is_none());
+        let Some(n) = v.and_then(|v| v.as_f64()) else {
+            return Some([None, None]);
         };
-        if sig.linear {
-            let n = if k == 0 {
-                value_at(sig, *t0).unwrap_or(n)
-            } else {
-                n
-            };
-            out.push((*t0, n));
-            if k == last {
-                out.push((*t1, value_at(sig, *t1).unwrap_or(n)));
-            }
+        Some(if sig.linear {
+            let a = if start { value_at(sig, t0) } else { None };
+            let b = || (t1, value_at(sig, t1).unwrap_or(n));
+            [Some((t0, a.unwrap_or(n))), end.then(b)]
         } else {
-            out.push((*t0, n));
-            out.push((*t1, n));
-        }
-    }
-    out
+            [Some((t0, n)), Some((t1, n))]
+        })
+    })
+    .flatten()
+    .flatten()
 }
 
 struct Geo {
@@ -313,9 +318,9 @@ pub fn radix_text(v: &Val, style: Style) -> String {
     match (v, style) {
         (Val::Bits(b), _) => match (v.as_u128(), style) {
             (Some(n), Style::Dec) => n.to_string(),
-            (Some(_), Style::Bin) => b.clone(),
+            (Some(_), Style::Bin) => b.to_string(),
             (Some(n), _) => format!("{n:x}"),
-            (None, _) => b.clone(),
+            (None, _) => b.to_string(),
         },
         (Val::Real(r), _) => format!("{r}"),
         (Val::Text(t), _) => t.clone(),
@@ -473,16 +478,19 @@ fn clip(s: &str, n: usize) -> String {
 }
 
 /// Segments narrower than a pixel are merged into dense blocks.
-enum Piece<'a> {
-    Seg(f64, f64, Zs, Option<&'a Val>),
+enum Piece {
+    Seg(f64, f64, Zs, Option<Val>),
     Dense(f64, f64),
 }
 
-fn pieces<'a>(segs: &[(Zs, Zs, Option<&'a Val>)], g: &Geo) -> Vec<Piece<'a>> {
+fn pieces(
+    segs: impl Iterator<Item = (Zs, Zs, Option<Val>)>,
+    g: &Geo,
+) -> Vec<Piece> {
     let mut out = Vec::new();
     let mut dense: Option<(f64, f64)> = None;
     for (t0, t1, v) in segs {
-        let (x0, x1) = (g.x(*t0), g.x(*t1));
+        let (x0, x1) = (g.x(t0), g.x(t1));
         if x1 - x0 < 1.0 {
             dense = Some(match dense {
                 Some((a, _)) => (a, x1),
@@ -493,7 +501,7 @@ fn pieces<'a>(segs: &[(Zs, Zs, Option<&'a Val>)], g: &Geo) -> Vec<Piece<'a>> {
         if let Some((a, b)) = dense.take() {
             out.push(Piece::Dense(a, b.max(a + 1.0)));
         }
-        out.push(Piece::Seg(x0, x1, *t0, *v));
+        out.push(Piece::Seg(x0, x1, t0, v));
     }
     if let Some((a, b)) = dense {
         out.push(Piece::Dense(a, b.max(a + 1.0)));
@@ -513,7 +521,7 @@ fn digital(
     let (hi, lo) = (y + 3.0, y + h - 3.0);
     let mut path = String::new();
     let mut last_y: Option<f64> = None;
-    for p in pieces(&segments(&lane.sig, from, to), g) {
+    for p in pieces(segments(&lane.sig, from, to), g) {
         match p {
             Piece::Dense(a, b) => {
                 s.push_str(&format!(
@@ -524,8 +532,8 @@ fn digital(
                 last_y = None;
             }
             Piece::Seg(x0, x1, t0, v) => {
-                let bit = match v {
-                    Some(Val::Bits(b)) => b.chars().last().unwrap_or('x'),
+                let bit = match &v {
+                    Some(Val::Bits(b)) => b.bit(0).unwrap_or('x'),
                     Some(Val::Real(r)) => {
                         if *r != 0.0 {
                             '1'
@@ -543,7 +551,7 @@ fn digital(
                 s.push_str(&format!(
                     "<rect class=\"seg\" data-t=\"{}\" data-v=\"{}\" x=\"{x0:.1}\" y=\"{y:.1}\" width=\"{:.1}\" height=\"{h:.1}\" fill=\"transparent\"/>\n",
                     format_time(t0),
-                    esc(&v.map_or_else(|| "?".into(), Val::show)),
+                    esc(&v.map_or_else(|| "?".into(), |v| v.show())),
                     x1 - x0
                 ));
                 match level {
@@ -595,7 +603,7 @@ fn bus(
     style: Style,
 ) {
     let (top, bot, mid) = (y + 3.0, y + h - 3.0, y + h / 2.0);
-    for p in pieces(&segments(&lane.sig, from, to), g) {
+    for p in pieces(segments(&lane.sig, from, to), g) {
         match p {
             Piece::Dense(a, b) => s.push_str(&format!(
                 "<rect x=\"{a:.1}\" y=\"{top:.1}\" width=\"{:.1}\" height=\"{:.1}\" fill=\"{C_DENSE}\"/>\n",
@@ -616,7 +624,7 @@ fn bus(
                     x1 - e,
                     x0 + e
                 ));
-                let text = radix_text(v, style);
+                let text = radix_text(&v, style);
                 if (text.chars().count() as f64) * CHAR_W + 8.0 < x1 - x0 {
                     s.push_str(&format!(
                         "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" fill=\"{C_TEXT}\">{}</text>\n",
@@ -640,13 +648,15 @@ fn analog(
     h: f64,
 ) {
     let (top, bot) = (y + 6.0, y + h - 6.0);
-    let curves: Vec<(usize, Vec<(Zs, f64)>)> =
-        std::iter::once((0, curve(&lane.sig, from, to)))
-            .chain(lane.with.iter().map(|w| (w.axis, curve(&w.sig, from, to))))
-            .collect();
+    let curves: Vec<_> = std::iter::once((0, curve(&lane.sig, from, to)))
+        .chain(lane.with.iter().map(|w| (w.axis, curve(&w.sig, from, to))))
+        .collect();
     for axis in 0..=curves.iter().map(|c| c.0).max().unwrap_or(0) {
         let Some((lo, hi)) = value_range(
-            curves.iter().filter(|c| c.0 == axis).flat_map(|c| &c.1),
+            curves
+                .iter()
+                .filter(|c| c.0 == axis)
+                .flat_map(|c| c.1.clone()),
         ) else {
             continue;
         };
@@ -672,10 +682,9 @@ fn analog(
         for (k, (_, c)) in
             curves.iter().enumerate().filter(|(_, c)| c.0 == axis)
         {
-            let pts: Vec<(f64, f64)> =
-                c.iter().map(|(t, v)| (g.x(*t), vy(*v))).collect();
+            let pts = c.clone().map(|(t, v)| (g.x(t), vy(v)));
             let mut d = String::new();
-            for (i, (x, yy)) in decimate(&pts).iter().enumerate() {
+            for (i, (x, yy)) in decimate(pts).iter().enumerate() {
                 d.push_str(&format!(
                     "{}{x:.1},{yy:.1}",
                     if i == 0 { "M" } else { "L" }
@@ -698,9 +707,7 @@ fn curve_color(k: usize) -> &'static str {
 }
 
 /// The lowest and highest value, a little apart for a constant.
-pub fn value_range<'a>(
-    pts: impl Iterator<Item = &'a (Zs, f64)>,
-) -> Option<(f64, f64)> {
+pub fn value_range(pts: impl Iterator<Item = (Zs, f64)>) -> Option<(f64, f64)> {
     let (lo, hi) = pts
         .filter(|p| p.1.is_finite())
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| {
@@ -715,35 +722,50 @@ pub fn value_range<'a>(
     }
 }
 
-/// At most four points (first, min, max, last) per pixel column.
-fn decimate(pts: &[(f64, f64)]) -> Vec<(f64, f64)> {
-    if pts.len() < 2000 {
-        return pts.to_vec();
+/// Points reduced to at most four (first, lowest, highest, last) for each
+/// pixel column, so that short spikes still show; fewer than `enough` stay
+/// as they are. Only the reduced points are kept in memory.
+pub fn by_column<P: Copy>(
+    mut pts: impl Iterator<Item = P>,
+    enough: usize,
+    xy: impl Fn(P) -> (f64, f64),
+    four: impl Fn([(usize, P); 4]) -> [P; 4],
+) -> Vec<P> {
+    let few: Vec<P> = pts.by_ref().take(enough).collect();
+    if few.len() < enough {
+        return few;
     }
     let mut out = Vec::new();
-    let mut i = 0;
-    while i < pts.len() {
-        let col = pts[i].0.floor();
-        let mut j = i;
-        while j < pts.len() && pts[j].0.floor() == col {
-            j += 1;
+    // the column, and its first, lowest, highest and last point
+    let mut now: Option<(f64, [(usize, P); 4])> = None;
+    for (i, p) in few.into_iter().chain(pts).enumerate() {
+        let (x, y) = xy(p);
+        let col = x.floor();
+        match &mut now {
+            Some((c, [_, lo, hi, last])) if *c == col => {
+                if y < xy(lo.1).1 {
+                    *lo = (i, p);
+                }
+                if y > xy(hi.1).1 {
+                    *hi = (i, p);
+                }
+                *last = (i, p);
+            }
+            _ => {
+                if let Some((_, run)) = now.replace((col, [(i, p); 4])) {
+                    out.extend(four(run));
+                }
+            }
         }
-        let run = &pts[i..j];
-        let min = run
-            .iter()
-            .cloned()
-            .fold(run[0], |a, p| if p.1 < a.1 { p } else { a });
-        let max = run
-            .iter()
-            .cloned()
-            .fold(run[0], |a, p| if p.1 > a.1 { p } else { a });
-        out.push(run[0]);
-        out.push(min);
-        out.push(max);
-        out.push(run[run.len() - 1]);
-        i = j;
+    }
+    if let Some((_, run)) = now {
+        out.extend(four(run));
     }
     out
+}
+
+fn decimate(pts: impl Iterator<Item = (f64, f64)>) -> Vec<(f64, f64)> {
+    by_column(pts, 2000, |p| p, |run| run.map(|(_, p)| p))
 }
 
 /// A number for axis labels: `0.25`, `12`, `1.500e-9`.
@@ -794,14 +816,14 @@ pub fn html(lanes: &[Lane], o: &Options) -> String {
             data.push(',');
         }
         data.push_str(&format!("{{\"name\":{},\"c\":[", json_str(&l.label)));
-        for (k, (t0, _, v)) in segments(&l.sig, o.from, to).iter().enumerate() {
+        for (k, (t0, _, v)) in segments(&l.sig, o.from, to).enumerate() {
             if k > 0 {
                 data.push(',');
             }
             data.push_str(&format!(
                 "[{:.2},{}]",
-                g.x(*t0),
-                json_str(&v.map_or_else(|| "?".into(), Val::show))
+                g.x(t0),
+                json_str(&v.map_or_else(|| "?".into(), |v| v.show()))
             ));
         }
         data.push_str("]}");
@@ -958,6 +980,80 @@ mod tests {
         assert!(resolve_specs(&names, &["nope.*".into()]).is_err());
     }
 
+    /// The plain way to the same points, with lists.
+    fn listed(sig: &Sig, from: Zs, to: Zs) -> Vec<(Zs, f64)> {
+        let mut segs = Vec::new();
+        let (mut t0, mut v) = (from, sig.at(from));
+        for (t, nv) in &sig.changes {
+            if t > from && t <= to {
+                segs.push((t0, t, v));
+                (t0, v) = (t, Some(nv));
+            }
+        }
+        segs.push((t0, to, v));
+        segs.retain(|(a, b, _)| b > a || from == to);
+        let mut out = Vec::new();
+        for (k, (a, b, v)) in segs.iter().enumerate() {
+            let Some(n) = v.as_ref().and_then(Val::as_f64) else {
+                continue;
+            };
+            if !sig.linear {
+                out.extend([(*a, n), (*b, n)]);
+                continue;
+            }
+            let start = value_at(sig, *a).filter(|_| k == 0);
+            out.push((*a, start.unwrap_or(n)));
+            if k + 1 == segs.len() {
+                out.push((*b, value_at(sig, *b).unwrap_or(n)));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn points_made_one_at_a_time_are_the_same() {
+        let mut seed = 7u64;
+        let mut next = |n: u64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (seed >> 33) % n
+        };
+        for case in 0..400 {
+            let mut t = u128::from(next(5));
+            let changes = (0..next(30))
+                .map(|_| {
+                    t += u128::from(next(4)); // also two at one time
+                    let v = match next(6) {
+                        0 => Val::Bits("x".into()),
+                        v => Val::Real(v as f64 - 2.5),
+                    };
+                    (t, v)
+                })
+                .collect();
+            let s = Sig {
+                name: "s".into(),
+                changes,
+                linear: case % 2 == 0,
+            };
+            let from = u128::from(next(40));
+            let to = from + u128::from(next(60));
+            let got: Vec<_> = curve(&s, from, to).collect();
+            assert_eq!(got, listed(&s, from, to), "{s:?} {from}..{to}");
+        }
+    }
+
+    #[test]
+    fn a_short_spike_survives_the_reduction() {
+        let pts = (0..100_000).map(|i| {
+            let y = if i == 54_321 { 9.0 } else { f64::from(i % 3) };
+            (f64::from(i) / 100.0, y)
+        });
+        let got = decimate(pts);
+        assert!(got.len() <= 4 * 1000);
+        assert!(got.contains(&(543.21, 9.0)));
+        assert_eq!(got[..2], [(0.0, 0.0), (0.0, 0.0)]);
+        assert_eq!(got.last(), Some(&(999.99, 0.0)));
+    }
+
     #[test]
     fn specs_and_ticks() {
         assert_eq!(parse_spec("tb.q"), Ok(("tb.q".into(), Style::Auto)));
@@ -973,10 +1069,10 @@ mod tests {
     fn segments_cover_the_window() {
         let s =
             sig("q", &[(0, bits("00")), (10, bits("01")), (20, bits("10"))]);
-        let segs = segments(&s, 5 * NS, 15 * NS);
+        let segs: Vec<_> = segments(&s, 5 * NS, 15 * NS).collect();
         assert_eq!(segs.len(), 2);
         assert_eq!((segs[0].0, segs[0].1), (5 * NS, 10 * NS));
-        assert_eq!(segs[1].2, Some(&bits("01")));
+        assert_eq!(segs[1].2, Some(bits("01")));
     }
 
     #[test]
@@ -1090,6 +1186,7 @@ mod tests {
             linear: true,
         };
         // between two samples
+        let curve = |s, a, b| curve(s, a, b).collect::<Vec<_>>();
         assert_eq!(curve(&s, 20, 60), [(20, 2.0), (60, 6.0)]);
         // the last value holds
         assert_eq!(curve(&s, 50, 200), [(50, 5.0), (100, 10.0), (200, 10.0)]);

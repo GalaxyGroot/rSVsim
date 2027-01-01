@@ -378,7 +378,7 @@ impl Session {
         let r = self.sim()?.ask(&format!("peek {full}"))?;
         let w: Vec<&str> = r.split_whitespace().collect();
         match w.as_slice() {
-            ["value", _, bits] => Ok(Val::Bits(bits.to_string())),
+            ["value", _, bits] => Ok(Val::Bits((*bits).into())),
             _ => Err(format!("unexpected reply: {r}")),
         }
     }
@@ -436,8 +436,8 @@ impl Session {
                 say!(
                     self,
                     "watch {k}: {name} {} -> {} at {at}",
-                    Val::Bits(old.to_string()).show(),
-                    Val::Bits(new.to_string()).show()
+                    Val::Bits((*old).into()).show(),
+                    Val::Bits((*new).into()).show()
                 );
             }
             ["stop", where_] => {
@@ -787,7 +787,7 @@ impl Session {
                         && let Val::Bits(b) = &v
                     {
                         emit(serde_json::json!({
-                            "value": { "name": full, "bits": b }
+                            "value": { "name": full, "bits": b.to_string() }
                         }));
                     }
                     say!(self, "{} = {}", self.short(&full), v.show());

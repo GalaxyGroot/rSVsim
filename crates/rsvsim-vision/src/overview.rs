@@ -66,28 +66,28 @@ pub fn place(ui: &egui::Ui) -> Option<Rect> {
 
 /// Curves in axis units as they are kept: one height for all of them.
 fn scaled(
-    curves: &[Vec<(f64, f64)>],
+    curves: &[impl Iterator<Item = (f64, f64)> + Clone],
     full: (f64, f64),
     w: f32,
 ) -> Vec<Vec<Pos2>> {
-    let ok = |q: &&(f64, f64)| q.0.is_finite() && q.1.is_finite();
+    let ok = |q: &(f64, f64)| q.0.is_finite() && q.1.is_finite();
     let (lo, hi) = curves
         .iter()
-        .flatten()
+        .flat_map(|c| c.clone())
         .filter(ok)
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), (_, v)| {
-            (a.min(*v), b.max(*v))
+            (a.min(v), b.max(v))
         });
     curves
         .iter()
         .map(|c| {
-            let pts = c.iter().filter(ok).map(|(x, v)| {
+            let pts = c.clone().filter(ok).map(|(x, v)| {
                 // a constant goes through the middle
                 let y = if hi > lo { (v - lo) / (hi - lo) } else { 0.5 };
                 let x = (x - full.0) / (full.1 - full.0);
                 Pos2::new(x as f32 * w, y as f32)
             });
-            crate::app::thin(pts.collect())
+            crate::app::thin(pts)
         })
         .collect()
 }
@@ -145,9 +145,9 @@ impl Overview {
             width: rect.width() as u32,
         };
         if self.curves.as_ref().is_none_or(|(k, _)| *k != key) {
-            let curves: Vec<Vec<(f64, f64)>> = curves
+            let curves: Vec<_> = curves
                 .iter()
-                .map(|c| c.points.iter().map(|q| (x(q.0), q.1)).collect())
+                .map(|c| c.points.iter().map(|q| (x(q.0), q.1)))
                 .collect();
             let c = scaled(&curves, axis.full, rect.width());
             self.curves = Some((key, c));
@@ -308,7 +308,7 @@ impl Overview {
         let sig = m.sigs.get(&lane.name)?;
         let key = Key {
             name: lane.name.clone(),
-            data: sig.changes.as_ptr() as usize,
+            data: sig.changes.place(),
             len: sig.changes.len(),
             from: full.from,
             to: full.to,
@@ -316,9 +316,7 @@ impl Overview {
         };
         if self.curves.as_ref().is_none_or(|(k, _)| *k != key) {
             let pts = plot::curve(sig, full.from as u128, full.to as u128)
-                .into_iter()
-                .map(|(t, v)| (t as f64, v))
-                .collect();
+                .map(|(t, v)| (t as f64, v));
             let c = scaled(&[pts], (full.from, full.to), w);
             self.curves = Some((key, c));
         }

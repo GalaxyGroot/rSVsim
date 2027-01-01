@@ -56,34 +56,36 @@ fn known(v: &Val) -> Option<f64> {
 
 /// A continuous signal just before and just after `t`.
 fn sides(s: &Sig, t: Zs) -> (Option<f64>, Option<f64>) {
-    let at = |i: usize| s.changes.get(i).and_then(|c| known(&c.1));
-    let first = s.changes.partition_point(|c| c.0 < t);
-    let after = s.changes.partition_point(|c| c.0 <= t);
+    let at = |i: usize| s.changes.value(i).and_then(|v| known(&v));
+    let first = s.changes.partition_point(|c| c < t);
+    let after = s.changes.partition_point(|c| c <= t);
     if after > first {
         return (at(first), at(after - 1));
     }
-    let Some((i, (b, _))) = first
+    let Some((i, b)) = first
         .checked_sub(1)
-        .zip(s.changes.get(first))
+        .zip(s.changes.time(first))
         .filter(|_| s.linear)
     else {
         return (None, None); // outside the samples
     };
-    let v = s.changes.get(i).map(|c| c.0).zip(at(i).zip(at(first))).map(
-        |(a, (ya, yb))| {
+    let v = s
+        .changes
+        .time(i)
+        .zip(at(i).zip(at(first)))
+        .map(|(a, (ya, yb))| {
             ya + (yb - ya) * ((t - a) as f64 / (b - a).max(1) as f64)
-        },
-    );
+        });
     (v, v)
 }
 
 /// What a digital signal has in a cell: a number, nothing when unknown.
 fn step_cell(s: &Sig, t: Zs) -> String {
     match s.at(t) {
-        Some(Val::Text(x)) => cell(x),
+        Some(Val::Text(x)) => cell(&x),
         Some(v) => match v.as_u128() {
             Some(n) => n.to_string(),
-            None => known(v).map_or_else(String::new, num),
+            None => known(&v).map_or_else(String::new, num),
         },
         None => String::new(),
     }
@@ -113,8 +115,7 @@ pub fn csv(
         None => {
             let mut t: Vec<Zs> = sigs
                 .iter()
-                .flat_map(|s| &s.changes)
-                .map(|c| c.0)
+                .flat_map(|s| s.changes.times())
                 .filter(|t| *t >= from && *t <= to)
                 .collect();
             t.extend([from, to]);
@@ -361,7 +362,8 @@ pub fn pwl(
             let p = if s.linear {
                 corners(s, (from, to), levels.edge)
             } else {
-                let start = s.at(from).and_then(known).map(|y| (from, y));
+                let start =
+                    s.at(from).and_then(|v| known(&v)).map(|y| (from, y));
                 let steps: Vec<(Zs, f64)> = start
                     .into_iter()
                     .chain(
@@ -397,23 +399,20 @@ pub fn pwl(
         let mut unknown = false;
         for bit in (0..width).rev() {
             let level = |v: &Val| match v {
-                Val::Bits(b) => {
-                    let c = b.len().checked_sub(bit + 1);
-                    match c.and_then(|i| b.as_bytes().get(i)) {
-                        Some(b'1') => (levels.high, false),
-                        Some(b'0') | None => (levels.low, false),
-                        _ => (levels.low, true),
-                    }
-                }
+                Val::Bits(b) => match b.bit(bit) {
+                    Some('1') => (levels.high, false),
+                    Some('0') | None => (levels.low, false),
+                    _ => (levels.low, true),
+                },
                 _ => (levels.low, true),
             };
-            let start = s.at(from).map_or((levels.low, true), level);
+            let start = s.at(from).map_or((levels.low, true), |v| level(&v));
             let mut steps = vec![(from, start.0)];
             unknown |= start.1;
             for (t, v) in s.changes.iter().filter(|c| c.0 > from && c.0 < to) {
-                let (y, x) = level(v);
+                let (y, x) = level(&v);
                 unknown |= x;
-                steps.push((*t, y));
+                steps.push((t, y));
             }
             let p = ramps(&steps, to, levels.edge);
             let name = if width == 1 {

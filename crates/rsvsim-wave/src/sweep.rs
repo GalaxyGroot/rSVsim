@@ -1051,7 +1051,7 @@ pub fn series(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::raw::RawPlot;
+    use crate::raw::{RawPlot, columns};
 
     /// An AC analysis, 20 points a decade from 1 Hz to 1 GHz; `h` gives
     /// v(out) for v(in) = 1.
@@ -1068,8 +1068,16 @@ mod tests {
                 ("v(out)".into(), "voltage".into()),
                 ("v(in)".into(), "voltage".into()),
             ],
-            points: f.iter().map(|f| vec![*f, h(*f).0, 1.0]).collect(),
-            imag: f.iter().map(|f| vec![0.0, h(*f).1, 0.0]).collect(),
+            columns: vec![
+                f.clone().into(),
+                f.iter().map(|f| h(*f).0).collect::<Vec<_>>().into(),
+                vec![1.0; f.len()].into(),
+            ],
+            imag: vec![
+                vec![0.0; f.len()].into(),
+                f.iter().map(|f| h(*f).1).collect::<Vec<_>>().into(),
+                vec![0.0; f.len()].into(),
+            ],
         })
     }
 
@@ -1093,7 +1101,12 @@ mod tests {
                 ("v(out)".into(), "voltage".into()),
                 ("i(v1)".into(), "current".into()),
             ],
-            points: points.iter().map(|p| vec![p.0, p.1, 1e-3]).collect(),
+            columns: columns(
+                &points
+                    .iter()
+                    .map(|p| vec![p.0, p.1, 1e-3])
+                    .collect::<Vec<_>>(),
+            ),
             imag: Vec::new(),
         })
     }
@@ -1217,7 +1230,7 @@ mod tests {
                 ("i(vd)".into(), "current".into()),
                 ("v(g)".into(), "voltage".into()),
             ],
-            points,
+            columns: columns(&points),
             imag: Vec::new(),
         });
         let e = evaluate(&p, "cross(i(vd), 5)", &HashMap::new()).unwrap();

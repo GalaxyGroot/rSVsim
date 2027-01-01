@@ -11,24 +11,26 @@ pub fn truthy(v: &Val) -> bool {
 /// The next (`forward`) or previous time after/before `t` where `sig`
 /// becomes true (search with a derived condition signal).
 pub fn next_true(sig: &Sig, t: Zs, forward: bool) -> Option<Zs> {
-    let rises = sig.changes.iter().enumerate().filter_map(|(i, (ct, v))| {
-        let was = i.checked_sub(1).is_some_and(|j| truthy(&sig.changes[j].1));
-        (truthy(v) && !was).then_some(*ct)
+    let mut was = false;
+    let mut rises = sig.changes.iter().filter_map(move |(ct, v)| {
+        let now = truthy(&v);
+        let before = std::mem::replace(&mut was, now);
+        (now && !before).then_some(ct)
     });
     if forward {
-        rises.into_iter().find(|ct| *ct > t)
+        rises.find(|ct| *ct > t)
     } else {
-        rises.into_iter().take_while(|ct| *ct < t).last()
+        rises.take_while(|ct| *ct < t).last()
     }
 }
 
 /// Pulses shorter than `shorter_than`: a value that held for less than that
 /// before changing again. Repeated equal values count as one.
 pub fn glitches(sig: &Sig, shorter_than: Zs) -> Vec<(Zs, Zs)> {
-    let mut real: Vec<(Zs, &Val)> = Vec::new();
+    let mut real: Vec<(Zs, Val)> = Vec::new();
     for (t, v) in &sig.changes {
         if real.last().is_none_or(|(_, last)| *last != v) {
-            real.push((*t, v));
+            real.push((t, v));
         }
     }
     real.windows(2)
@@ -166,7 +168,7 @@ mod tests {
             name: name.into(),
             changes: ch
                 .iter()
-                .map(|(t, v)| (*t, Val::Bits(v.to_string())))
+                .map(|(t, v)| (*t, Val::Bits(v.to_string().into())))
                 .collect(),
             linear: false,
         }

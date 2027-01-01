@@ -413,7 +413,7 @@ fn run_live(a: &Args) -> Result<(), String> {
     let source = Source::Samples {
         about: None,
         path: PathBuf::from(format!("{} (live)", st.top)),
-        sigs: st.hist.clone(),
+        sigs: st.sigs(),
     };
     let mut m = model::Model::new(source);
     // the shallowest signals first (the testbench's own), up to 16 lanes

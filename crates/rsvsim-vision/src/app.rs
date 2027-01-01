@@ -3168,7 +3168,7 @@ impl App {
         let mut units = Units::default();
         let axis: Vec<usize> =
             curves.iter().map(|c| units.of(c.unit)).collect();
-        let points: Vec<Vec<(Zs, f64)>> = curves
+        let points: Vec<_> = curves
             .iter()
             .map(|c| plot::curve(c.sig, from, to))
             .collect();
@@ -3186,7 +3186,7 @@ impl App {
                 axis.iter()
                     .zip(&points)
                     .filter(|(a, _)| **a == side)
-                    .flat_map(|(_, p)| p),
+                    .flat_map(|(_, p)| p.clone()),
             ) else {
                 continue;
             };
@@ -3236,10 +3236,7 @@ impl App {
         );
         for ((c, pts), a) in curves.iter().zip(&points).zip(&axis) {
             let scale = scales[*a];
-            let pts = pts
-                .iter()
-                .map(|(t, v)| Pos2::new(x_of(*t), scale.y(*v)))
-                .collect();
+            let pts = pts.clone().map(|(t, v)| Pos2::new(x_of(t), scale.y(v)));
             inside.add(Shape::line(thin(pts), Stroke::new(c.width, c.color)));
         }
         // a dot where a cursor crosses a curve
@@ -3353,8 +3350,8 @@ impl App {
                         );
                     }
                 };
-                for (t0, t1, v) in &segs {
-                    let (x0, x1) = (x_of(*t0), x_of(*t1));
+                for (t0, t1, v) in segs {
+                    let (x0, x1) = (x_of(t0), x_of(t1));
                     if x1 - x0 < 1.0 {
                         dense = Some(dense.map_or((x0, x1), |(a, _)| (a, x1)));
                         last = None;
@@ -3362,9 +3359,9 @@ impl App {
                     }
                     flush(&mut dense);
                     let bit = match v {
-                        Some(Val::Bits(b)) => b.chars().last().unwrap_or('x'),
+                        Some(Val::Bits(b)) => b.bit(0).unwrap_or('x'),
                         Some(Val::Real(x)) => {
-                            if *x != 0.0 {
+                            if x != 0.0 {
                                 '1'
                             } else {
                                 '0'
@@ -3419,8 +3416,8 @@ impl App {
             _ => {
                 let mid = (top + bot) / 2.0;
                 let mut dense: Option<(f32, f32)> = None;
-                for (t0, t1, v) in &segs {
-                    let (x0, x1) = (x_of(*t0), x_of(*t1));
+                for (t0, t1, v) in segs {
+                    let (x0, x1) = (x_of(t0), x_of(t1));
                     if x1 - x0 < 2.0 {
                         dense = Some(dense.map_or((x0, x1), |(a, _)| (a, x1)));
                         continue;
@@ -3453,7 +3450,7 @@ impl App {
                         col.gamma_multiply(0.18),
                         Stroke::new(1.0_f32, col),
                     ));
-                    let text = radix_text(v, style);
+                    let text = radix_text(&v, style);
                     let w = text.chars().count() as f32 * 7.0 + 8.0;
                     if w < x1 - x0 {
                         painter.text(
@@ -3502,34 +3499,17 @@ fn freq_text(hz: f64) -> String {
 }
 
 /// At most four points per pixel column (first, min, max, last).
-pub(crate) fn thin(pts: Vec<Pos2>) -> Vec<Pos2> {
-    if pts.len() < 4000 {
-        return pts;
-    }
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < pts.len() {
-        let col = pts[i].x.floor();
-        let mut j = i;
-        while j < pts.len() && pts[j].x.floor() == col {
-            j += 1;
-        }
-        let run = &pts[i..j];
-        let (mut lo, mut hi) = (0, 0);
-        for (k, p) in run.iter().enumerate() {
-            if p.y < run[lo].y {
-                lo = k;
-            }
-            if p.y > run[hi].y {
-                hi = k;
-            }
-        }
-        // in the order they come: going back would thicken the line
-        let (a, b) = (lo.min(hi), lo.max(hi));
-        out.extend([run[0], run[a], run[b], run[run.len() - 1]]);
-        i = j;
-    }
-    out
+pub(crate) fn thin(pts: impl Iterator<Item = Pos2>) -> Vec<Pos2> {
+    plot::by_column(
+        pts,
+        4000,
+        |p| (f64::from(p.x), f64::from(p.y)),
+        |[first, lo, hi, last]| {
+            // in the order they come: going back would thicken the line
+            let (a, b) = if lo.0 <= hi.0 { (lo, hi) } else { (hi, lo) };
+            [first.1, a.1, b.1, last.1]
+        },
+    )
 }
 
 /// What a click in the signal tree asks for.

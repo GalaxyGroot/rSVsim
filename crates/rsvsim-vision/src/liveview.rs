@@ -54,7 +54,7 @@ pub struct LiveView {
 /// A value as a number for a breakpoint (no x/z, at most 64 bits).
 fn as_number(v: &Val) -> Option<u64> {
     match v {
-        Val::Bits(b) if b.len() <= 64 => u64::from_str_radix(b, 2).ok(),
+        Val::Bits(b) => b.as_u128().and_then(|n| n.try_into().ok()),
         _ => None,
     }
 }
@@ -180,7 +180,7 @@ impl LiveView {
             st.dirty = false;
             // at least 1000 time units, so the ruler starts in sensible
             // units (1 ns for a 1 ps precision), not zeptoseconds
-            m.live_refresh(st.hist.clone(), st.now().max(st.unit * 1000));
+            m.live_refresh(st.sigs(), st.now().max(st.unit * 1000));
         }
         if st.stopped {
             st.stopped = false;

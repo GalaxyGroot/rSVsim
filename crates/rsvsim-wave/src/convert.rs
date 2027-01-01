@@ -13,7 +13,7 @@ type Changes = Vec<(Zs, Val)>;
 const MOST: usize = 5_000_000;
 
 fn unknown(bits: usize) -> Val {
-    Val::Bits("x".repeat(bits.max(1)))
+    Val::Bits("x".repeat(bits.max(1)).into())
 }
 
 fn made(name: &str, mut changes: Changes) -> Sig {
@@ -43,14 +43,14 @@ pub fn dac(sig: &Sig, lo: f64, hi: f64, name: &str) -> Result<Sig, String> {
         .changes
         .iter()
         .map(|(t, v)| {
-            let v = match (v, v.as_u128()) {
+            let v = match (&v, v.as_u128()) {
                 (Val::Bits(b), Some(n)) => {
                     let top = 2f64.powi(b.len() as i32) - 1.0;
                     Val::Real(lo + (hi - lo) * n as f64 / top)
                 }
                 _ => unknown(1),
             };
-            (*t, v)
+            (t, v)
         })
         .collect();
     Ok(made(name, changes))
@@ -74,18 +74,18 @@ pub fn adc(
     let top = 2f64.powi(bits as i32) - 1.0;
     let place = |y: f64| (y - lo) / (hi - lo) * top;
     let code = |p: f64| (p + 0.5).floor().clamp(0.0, top);
-    let value = |c: f64| Val::Bits(format!("{:0bits$b}", c as u64));
+    let value = |c: f64| Val::Bits(format!("{:0bits$b}", c as u64).into());
     let mut out: Changes = Vec::new();
     for (i, (t, v)) in sig.changes.iter().enumerate() {
         let Some(y) = v.as_f64().filter(|y| y.is_finite()) else {
-            out.push((*t, unknown(bits)));
+            out.push((t, unknown(bits)));
             continue;
         };
         let p = place(y);
-        out.push((*t, value(code(p))));
+        out.push((t, value(code(p))));
         let next = sig.changes.get(i + 1).filter(|_| sig.linear);
         let Some((t1, q)) = next.and_then(|(t1, v)| {
-            Some((*t1, place(v.as_f64().filter(|y| y.is_finite())?)))
+            Some((t1, place(v.as_f64().filter(|y| y.is_finite())?)))
         }) else {
             continue;
         };
@@ -125,21 +125,21 @@ pub fn logic(sig: &Sig, level: Option<f64>, name: &str) -> Result<Sig, String> {
     if !is_analog(sig) && level.is_none() {
         // bits: any 1 is true
         let bit = |v: &Val| match v.as_u128() {
-            Some(n) => Val::Bits(u8::from(n != 0).to_string()),
+            Some(n) => Val::Bits(u8::from(n != 0).to_string().into()),
             None => unknown(1),
         };
-        let changes = sig.changes.iter().map(|(t, v)| (*t, bit(v))).collect();
+        let changes = sig.changes.iter().map(|(t, v)| (t, bit(&v))).collect();
         return Ok(made(name, changes));
     }
     let first = sig
         .changes
         .iter()
-        .find_map(|(t, v)| Some((*t, v.as_f64().filter(|y| y.is_finite())?)));
+        .find_map(|(t, v)| Some((t, v.as_f64().filter(|y| y.is_finite())?)));
     let Some((from, y0)) = first else {
         return Err("logic(): the signal has no known values".into());
     };
     let to = if sig.linear { end(sig) } else { end(sig) + 1 };
-    let bit = |up: bool| Val::Bits(u8::from(up).to_string());
+    let bit = |up: bool| Val::Bits(u8::from(up).to_string().into());
     let w = Wave::new(sig, from, to)?;
     let (edges, level) = match (w.edges_at(level), level) {
         (Ok(e), _) => e,
@@ -189,10 +189,8 @@ pub fn bus(sigs: &[Sig], name: &str) -> Result<Sig, String> {
             .unwrap_or(1)
     };
     let widths: Vec<usize> = bits.iter().map(width).collect();
-    let mut times: Vec<Zs> = bits
-        .iter()
-        .flat_map(|s| s.changes.iter().map(|c| c.0))
-        .collect();
+    let mut times: Vec<Zs> =
+        bits.iter().flat_map(|s| s.changes.times()).collect();
     times.sort_unstable();
     times.dedup();
     let changes = times
@@ -203,12 +201,12 @@ pub fn bus(sigs: &[Sig], name: &str) -> Result<Sig, String> {
                 match s.at(t) {
                     Some(Val::Bits(b)) => {
                         all.push_str(&"0".repeat(w.saturating_sub(b.len())));
-                        all.push_str(b);
+                        all.push_str(&b.to_string());
                     }
                     _ => all.push_str(&"x".repeat(*w)),
                 }
             }
-            (t, Val::Bits(all))
+            (t, Val::Bits(all.into()))
         })
         .collect();
     Ok(made(name, changes))
@@ -219,19 +217,18 @@ pub fn sample(sig: &Sig, clock: &Sig, name: &str) -> Result<Sig, String> {
     let c = logic(clock, None, "clock").map_err(|_| {
         "sample(): the clock doesn't change in this file".to_string()
     })?;
-    let one = |v: &Val| matches!(v, Val::Bits(b) if b == "1");
-    let zero = |v: &Val| matches!(v, Val::Bits(b) if b == "0");
+    let one = |v: &Val| matches!(v, Val::Bits(b) if *b == *"1");
+    let zero = |v: &Val| matches!(v, Val::Bits(b) if *b == *"0");
     let mut changes: Changes = Vec::new();
-    for w in c.changes.windows(2) {
-        if !(zero(&w[0].1) && one(&w[1].1)) {
+    for (before, (t, after)) in c.changes.iter().zip(c.changes.after(1)) {
+        if !(zero(&before.1) && one(&after)) {
             continue;
         }
-        let t = w[1].0;
         let v = if sig.linear {
             value_at(sig, t).map(Val::Real)
         } else {
             // data that changes with the clock: the value before it
-            sig.at(t.saturating_sub(1)).cloned()
+            sig.at(t.saturating_sub(1))
         };
         changes.push((t, v.unwrap_or_else(|| unknown(1))));
     }
@@ -250,11 +247,11 @@ pub fn versus(
 ) -> Result<Vec<(Zs, f64, f64)>, String> {
     let mut times = vec![from, to];
     for s in [x, y] {
-        for (t, _) in &s.changes {
-            if *t >= from && *t <= to {
-                times.push(*t);
+        for t in s.changes.times() {
+            if t >= from && t <= to {
+                times.push(t);
                 // a step: also the value before it
-                if !s.linear && *t > from {
+                if !s.linear && t > from {
                     times.push(t - 1);
                 }
             }
@@ -345,10 +342,10 @@ mod tests {
             .iter()
             .map(|(t, v)| {
                 let v = match v {
-                    Val::Bits(b) => b.clone(),
+                    Val::Bits(b) => b.to_string(),
                     v => v.show(),
                 };
-                (*t, v)
+                (t, v)
             })
             .collect()
     }

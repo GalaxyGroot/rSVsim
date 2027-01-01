@@ -492,9 +492,7 @@ impl SpectrumPanel {
         );
         let inner = ui.painter_at(r);
         let points = crate::app::thin(
-            (first..=end)
-                .map(|k| Pos2::new(axis.px(s.freq(k)), y(db(k))))
-                .collect(),
+            (first..=end).map(|k| Pos2::new(axis.px(s.freq(k)), y(db(k)))),
         );
         inner.add(Shape::line(points, Stroke::new(1.2_f32, p().curves[0])));
         if let Ok(read) = &s.reading {

@@ -10,6 +10,8 @@
 //! - With whole periods in the range (a given frequency) nothing leaks, and
 //!   no window is needed.
 
+use std::sync::Arc;
+
 use crate::{
     Sig, Zs,
     measure::{Wave, seconds, zs},
@@ -244,8 +246,8 @@ fn values(
     range: (Zs, Zs),
 ) -> Result<Vec<(f64, f64)>, String> {
     let c = &sig.changes;
-    let first = c.partition_point(|(t, _)| *t <= range.0).max(1) - 1;
-    let last = c.partition_point(|(t, _)| *t < range.1);
+    let first = c.partition_point(|t| t <= range.0).max(1) - 1;
+    let last = c.partition_point(|t| t < range.1);
     let around = first.saturating_sub(1)..(last + 2).min(c.len());
     let mut out = Vec::with_capacity(around.len());
     for (i, (t, v)) in c.iter().enumerate().take(around.end) {
@@ -254,16 +256,16 @@ fn values(
         }
         match v.as_f64().filter(|y| y.is_finite()) {
             Some(y) => {
-                out.push(((*t as i128 - start as i128) as f64, y));
+                out.push(((t as i128 - start as i128) as f64, y));
             }
             // next to the range it doesn't matter
-            None if i < first || i > last || *t >= range.1 => {}
+            None if i < first || i > last || t >= range.1 => {}
             None => {
                 return Err(format!(
                     "`{}` is unknown at {}: choose a range without that",
                     sig.name,
                     crate::xy::si6(
-                        crate::measure::seconds((*t).max(range.0)),
+                        crate::measure::seconds(t.max(range.0)),
                         "s"
                     )
                 ));
@@ -355,12 +357,12 @@ pub fn sample(
     let w = Wave::new(clock, range.0, range.1)?;
     let middle = (w.min() + w.max()) / 2.0;
     let mut edges = Vec::new();
-    for pair in clock.changes.windows(2) {
-        let ((t0, a), (t1, b)) = (&pair[0], &pair[1]);
+    let pairs = clock.changes.iter().zip(clock.changes.after(1));
+    for ((t0, a), (t1, b)) in pairs {
         let (Some(a), Some(b)) = (a.as_f64(), b.as_f64()) else {
             continue;
         };
-        if a >= middle || b < middle || *t1 < range.0 || *t1 > range.1 {
+        if a >= middle || b < middle || t1 < range.0 || t1 > range.1 {
             continue;
         }
         let part = if clock.linear {
@@ -368,7 +370,7 @@ pub fn sample(
         } else {
             1.0
         };
-        edges.push(*t0 + ((*t1 - *t0) as f64 * part).round() as Zs);
+        edges.push(t0 + ((t1 - t0) as f64 * part).round() as Zs);
     }
     if edges.len() < FEWEST {
         return Err(format!(
@@ -413,8 +415,8 @@ pub fn of_signal(
     let (from, to) = inside(sig, range)?;
     let known = sig
         .changes
-        .iter()
-        .filter(|(t, _)| *t >= from && *t <= to)
+        .times()
+        .filter(|t| *t >= from && *t <= to)
         .count();
     let enough = |least: usize| {
         o.points.unwrap_or_else(|| {
@@ -755,9 +757,12 @@ pub fn table(
         vars.push((name.split_whitespace().collect(), kind.into()));
     }
     let bins = 1..first.bins.len();
-    let row = |k: usize, x: f64, part: &dyn Fn((f64, f64)) -> f64| {
+    let column = |f: &dyn Fn(usize) -> f64| bins.clone().map(f).collect();
+    let all = |x: Vec<f64>, part: &dyn Fn((f64, f64)) -> f64| {
+        let of = |s: &Spectrum| column(&|k| part(s.bins[k]));
         std::iter::once(x)
-            .chain(spectra.iter().map(|(_, s)| part(s.bins[k])))
+            .chain(spectra.iter().map(|(_, s)| of(s)))
+            .map(Arc::new)
             .collect()
     };
     Ok(RawPlot {
@@ -766,11 +771,8 @@ pub fn table(
         name: "Spectrum".into(),
         complex: true,
         vars,
-        points: bins
-            .clone()
-            .map(|k| row(k, first.freq(k), &|v| v.0))
-            .collect(),
-        imag: bins.map(|k| row(k, 0.0, &|v| v.1)).collect(),
+        columns: all(column(&|k| first.freq(k)), &|v| v.0),
+        imag: all(column(&|_| 0.0), &|v| v.1),
     })
 }
 
@@ -1079,7 +1081,7 @@ mod tests {
             let code = v.round() as u32;
             let width = bits as usize;
             let code = format!("{code:0width$b}");
-            data.push((t - US / 4, Val::Bits(code)));
+            data.push((t - US / 4, Val::Bits(code.into())));
         }
         let sig = |name: &str, changes: Vec<(Zs, Val)>| Sig {
             name: name.into(),
@@ -1180,7 +1182,9 @@ mod tests {
         assert!(Options::parse("", "-1", "").is_err());
         assert!(Window::parse("x").is_err());
         let mut x = flat.clone();
-        x.changes.insert(1, (500 * US, Val::Bits("x".into())));
+        let mut c: Vec<_> = x.changes.iter().collect();
+        c.insert(1, (500 * US, Val::Bits("x".into())));
+        x.changes = c.into();
         let e = of_signal(&x, (0, 1000 * US), &Options::default());
         assert!(e.unwrap_err().contains("unknown at 500"));
     }

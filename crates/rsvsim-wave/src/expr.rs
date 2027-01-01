@@ -23,7 +23,7 @@
 use std::collections::HashMap;
 
 use crate::{
-    Sig, Val, Zs, convert, eye, func, measure,
+    Bits, Sig, Val, Zs, convert, eye, func, measure,
     measure::Wave,
     plot::{unit_of, value_at},
     resolve_name, spectrum,
@@ -221,11 +221,13 @@ impl V {
     }
     fn to_val(self) -> Val {
         match self {
-            V::Int(v, w) => Val::Bits(format!("{v:0w$b}", w = w as usize)),
+            V::Int(v, w) => {
+                Val::Bits(format!("{v:0w$b}", w = w as usize).into())
+            }
             // 1/0, ln(-1): undefined
             V::Real(r) if !r.is_finite() => Val::Bits("x".into()),
             V::Real(r) => Val::Real(r),
-            V::X(w) => Val::Bits("x".repeat(w as usize)),
+            V::X(w) => Val::Bits("x".repeat(w as usize).into()),
         }
     }
 }
@@ -675,17 +677,12 @@ fn rename(n: &mut Node, map: &HashMap<String, Node>) {
     }
 }
 
-fn slice_bits(b: &str, hi: u32, lo: u32) -> Val {
-    let len = b.len() as u32;
-    let mut out = String::new();
-    for i in (lo..=hi).rev() {
-        out.push(if i < len {
-            b.as_bytes()[(len - 1 - i) as usize] as char
-        } else {
-            '0'
-        });
-    }
-    Val::Bits(out)
+fn slice_bits(b: &Bits, hi: u32, lo: u32) -> Val {
+    let out: String = (lo..=hi)
+        .rev()
+        .map(|i| b.bit(i as usize).unwrap_or('0'))
+        .collect();
+    Val::Bits(out.into())
 }
 
 fn eval(n: &Node, get: &dyn Fn(&str) -> Option<Val>) -> V {
@@ -1182,10 +1179,8 @@ impl Scope<'_> {
             .filter_map(|n| Some((n, self.sig(n)?)))
             .collect();
         let analog = by_name.values().any(|s| s.linear);
-        let mut times: Vec<Zs> = by_name
-            .values()
-            .flat_map(|s| s.changes.iter().map(|c| c.0))
-            .collect();
+        let mut times: Vec<Zs> =
+            by_name.values().flat_map(|s| s.changes.times()).collect();
         if !analog {
             times.push(0);
         }
@@ -1198,7 +1193,7 @@ impl Scope<'_> {
                 if s.linear {
                     value_at(s, t).map(Val::Real)
                 } else {
-                    s.at(t).cloned()
+                    s.at(t)
                 }
             })
             .to_val();
@@ -1496,17 +1491,14 @@ impl Scope<'_> {
                     if sig.linear {
                         value_at(&sig, t).map(Val::Real)
                     } else {
-                        sig.at(t).cloned()
+                        sig.at(t)
                     }
                 };
                 let last = sig.changes.last().map_or(0, |c| c.0);
                 let mut changes: Vec<(Zs, Val)> = Vec::new();
                 changes.extend(at(a).map(|v| (a, v)));
                 changes.extend(
-                    sig.changes
-                        .iter()
-                        .filter(|(t, _)| *t > a && *t < b)
-                        .cloned(),
+                    sig.changes.iter().filter(|(t, _)| *t > a && *t < b),
                 );
                 if !sig.linear || last >= b {
                     changes.extend(at(b).map(|v| (b, v)));
@@ -1594,7 +1586,7 @@ mod tests {
                 .map(|(t, v)| {
                     let v = match v.parse::<f64>() {
                         Ok(r) if v.contains('.') => Val::Real(r),
-                        _ => Val::Bits(v.to_string()),
+                        _ => Val::Bits((*v).into()),
                     };
                     (*t, v)
                 })
@@ -1611,7 +1603,7 @@ mod tests {
 
     fn at(s: &Sig, t: Zs) -> String {
         match s.at(t) {
-            Some(Val::Bits(b)) => b.clone(),
+            Some(Val::Bits(b)) => b.to_string(),
             Some(Val::Real(r)) => r.to_string(),
             other => format!("{other:?}"),
         }

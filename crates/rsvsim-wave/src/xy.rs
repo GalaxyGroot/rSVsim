@@ -12,7 +12,7 @@
 
 use crate::{
     plot::{esc, json_str},
-    raw::{RawPlot, display_name},
+    raw::{Column, RawPlot, display_name},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -195,18 +195,15 @@ type Named = (String, Vec<(f64, f64)>, String);
 
 impl XyPlot {
     pub fn from_raw(p: &RawPlot) -> Self {
-        let x: Vec<f64> = p
-            .points
-            .iter()
-            .map(|r| r.first().copied().unwrap_or(f64::NAN))
-            .collect();
-        let col = |rows: &[Vec<f64>], k: usize| -> Vec<f64> {
-            rows.iter()
-                .map(|r| r.get(k).copied().unwrap_or(f64::NAN))
-                .collect()
-        };
         let n = p.vars.len();
-        let re: Vec<Vec<f64>> = (1..n).map(|k| col(&p.points, k)).collect();
+        let col = |c: &[Column], k: usize| -> Vec<f64> {
+            match c.get(k) {
+                Some(c) => c.to_vec(),
+                None => vec![f64::NAN; p.len()],
+            }
+        };
+        let x = col(&p.columns, 0);
+        let re: Vec<Vec<f64>> = (1..n).map(|k| col(&p.columns, k)).collect();
         let im: Vec<Vec<f64>> = if p.complex {
             (1..n).map(|k| col(&p.imag, k)).collect()
         } else {
@@ -1060,7 +1057,7 @@ pub fn pick<'a>(
         }
         None => plots
             .iter()
-            .find(|p| p.points.len() > 1)
+            .find(|p| p.len() > 1)
             .or(plots.first())
             .ok_or_else(|| "the raw file has no analysis".to_string()),
     }
@@ -1069,6 +1066,7 @@ pub fn pick<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::raw::columns;
 
     /// v(d) from 0 to 2 for each v(g) and temp.
     fn family() -> XyPlot {
@@ -1091,7 +1089,7 @@ mod tests {
                 v("temp", "notype"),
                 v("i(vd)", "current"),
             ],
-            points,
+            columns: columns(&points),
             imag: Vec::new(),
         })
     }
@@ -1143,8 +1141,8 @@ mod tests {
                 ("v(in)".into(), "voltage".into()),
                 ("v(out)".into(), "voltage".into()),
             ],
-            points,
-            imag,
+            columns: columns(&points),
+            imag: columns(&imag),
         }
     }
 
@@ -1168,7 +1166,7 @@ mod tests {
                 ("v(g)".into(), "voltage".into()),
                 ("vs#branch".into(), "current".into()),
             ],
-            points,
+            columns: columns(&points),
             imag: Vec::new(),
         }
     }

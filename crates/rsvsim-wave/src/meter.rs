@@ -97,13 +97,14 @@ impl Shape {
                 .iter()
                 .any(|(_, v)| matches!(v, Val::Bits(b) if b.len() > 1));
         if bus {
-            let mut last: Option<&Val> = None;
+            let mut last: Option<Val> = None;
             let mut edges = Vec::new();
             for (t, v) in &sig.changes {
-                if last != Some(v) {
-                    edges.push((*t, true));
+                let v = Some(v);
+                if last != v {
+                    edges.push((t, true));
                 }
-                last = Some(v);
+                last = v;
             }
             return Ok(Shape {
                 low: 0.0,
@@ -151,7 +152,7 @@ fn crossing(a: (Zs, f64), b: (Zs, f64), level: f64) -> Zs {
 
 fn sample(sig: &Sig, k: usize) -> Option<(Zs, f64)> {
     let (t, v) = sig.changes.get(k)?;
-    Some((*t, v.as_f64()?))
+    Some((t, v.as_f64()?))
 }
 
 /// Where edge `k` passes 10 % and 90 % of the height, in that order.
@@ -171,7 +172,7 @@ fn ten_ninety(
     };
     let before = k.checked_sub(1).map_or(0, |k| s.edges[k].0);
     let after = s.edges.get(k + 1).map_or(Zs::MAX, |e| e.0);
-    let mut j = sig.changes.partition_point(|c| c.0 <= te).checked_sub(1)?;
+    let mut j = sig.changes.partition_point(|c| c <= te).checked_sub(1)?;
     let mut p = sample(sig, j)?;
     while p.1 * sign >= start * sign {
         if p.0 < before {
@@ -343,7 +344,7 @@ pub fn slope_at(sig: &Sig, t: Zs) -> Option<f64> {
     if !sig.linear {
         return None;
     }
-    let k = sig.changes.partition_point(|c| c.0 <= t);
+    let k = sig.changes.partition_point(|c| c <= t);
     // on the last sample: the slope up to it
     let k = k.min(sig.changes.len().checked_sub(1)?);
     let (a, b) = (sample(sig, k.checked_sub(1)?)?, sample(sig, k)?);
