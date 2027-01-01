@@ -22,6 +22,7 @@ use std::{
 use crate::{
     cxx::{Compiler, CxxKind},
     makejson::{MakeJson, SourceGroup},
+    runtime::Runtime,
     verilator::Verilator,
 };
 
@@ -140,6 +141,8 @@ pub struct BuildRequest {
     pub extra_cxx: Vec<PathBuf>,
     /// Parallel compiles; 0 means one per CPU.
     pub jobs: usize,
+    /// Where projects share Verilator's compiled runtime; None: nowhere.
+    pub cache: Option<PathBuf>,
 }
 
 /// Progress, for the CLI to print.
@@ -680,7 +683,7 @@ fn mtime(p: &Path) -> Option<SystemTime> {
     fs::metadata(p).and_then(|m| m.modified()).ok()
 }
 
-fn stamp_text(program: &Path, args: &[String]) -> String {
+pub(crate) fn stamp_text(program: &Path, args: &[String]) -> String {
     let mut s = program.to_string_lossy().into_owned();
     for a in args {
         s.push('\n');
@@ -710,12 +713,13 @@ pub fn is_up_to_date(job: &CompileJob, compiler: &Path) -> bool {
         && deps.iter().all(|d| mtime(d).is_some_and(|t| t <= obj_time))
 }
 
-/// Run the compiles that are out of date, `jobs` at a time. Returns
-/// (compiled, up to date).
+/// Run the compiles that are out of date, `jobs` at a time; those that
+/// `runtime` has are copied. Returns (compiled, up to date).
 pub fn compile_all(
     compiler: &Compiler,
     jobs: &[CompileJob],
     parallel: usize,
+    runtime: Option<&Runtime>,
     on_event: &(dyn Fn(&Event) + Sync),
 ) -> Result<(usize, usize), BuildError> {
     if let Some(dir) = jobs.first().and_then(|j| j.object.parent()) {
@@ -724,6 +728,7 @@ pub fn compile_all(
     let todo: Vec<&CompileJob> = jobs
         .iter()
         .filter(|j| !is_up_to_date(j, &compiler.path))
+        .filter(|j| !runtime.is_some_and(|r| r.fetch(compiler, j)))
         .collect();
     let fresh = jobs.len() - todo.len();
     if fresh > 0 {
@@ -753,10 +758,17 @@ pub fn compile_all(
                         index: i + 1,
                         total: todo.len(),
                     });
-                    if let Err(e) = compile_one(compiler, job) {
-                        failed.store(true, Ordering::Relaxed);
-                        if let Ok(mut f) = failures.lock() {
-                            f.push((i, e));
+                    match compile_one(compiler, job) {
+                        Ok(()) => {
+                            if let Some(r) = runtime {
+                                r.keep(compiler, job);
+                            }
+                        }
+                        Err(e) => {
+                            failed.store(true, Ordering::Relaxed);
+                            if let Ok(mut f) = failures.lock() {
+                                f.push((i, e));
+                            }
                         }
                     }
                 }
@@ -964,8 +976,14 @@ pub fn build(
     }
     let jobs = plan_compiles(req, &json)?;
     let t = Instant::now();
-    let (compiled, up_to_date) =
-        compile_all(&req.compiler, &jobs, req.jobs, on_event)?;
+    let runtime = req.cache.as_ref().map(|dir| Runtime::new(dir, &req.mdir));
+    let (compiled, up_to_date) = compile_all(
+        &req.compiler,
+        &jobs,
+        req.jobs,
+        runtime.as_ref(),
+        on_event,
+    )?;
     seconds.compile = t.elapsed().as_secs_f64();
     let t = Instant::now();
     let linked = link(req, &json, &jobs, on_event)?;
@@ -1025,6 +1043,7 @@ mod tests {
             timing: true,
             extra_cxx: vec!["/u/ffi.cpp".into(), "/u/x/Vtb.cpp".into()],
             jobs: 0,
+            cache: None,
         }
     }
 

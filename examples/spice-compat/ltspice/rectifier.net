@@ -1,0 +1,16 @@
+* Half-wave rectifier, written for LTspice
+*
+* LTspice only: .tran that starts with 0, if() in a source, a diode given by
+* Ron/Roff/Vfwd, values such as 4K7, .backanno
+V1 in 0 SINE(0 5 1k)
+D1 in out IDEAL
+C1 out 0 1u
+R1 out 0 4K7
+B1 flag 0 V=if(V(out)>3,1,0)
+R2 flag 0 1Meg
+.model IDEAL D(Ron=0.1 Roff=10Meg Vfwd=0.6)
+.tran 0 5m 0 1u
+.meas tran vpeak MAX V(out)
+.meas tran ripple PP V(out) from=2m to=5m
+.backanno
+.end

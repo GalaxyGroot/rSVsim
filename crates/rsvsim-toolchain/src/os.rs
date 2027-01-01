@@ -19,6 +19,12 @@ pub fn home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// `~/.cache/rsvsim`: in the home folder because Docker Desktop and Docker
+/// from a snap can't mount every temporary folder.
+pub fn cache_dir() -> Option<PathBuf> {
+    Some(home_dir()?.join(".cache").join("rsvsim"))
+}
+
 /// The folders in `PATH`, after `prepend`.
 pub fn search_dirs(prepend: &[PathBuf]) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = prepend.to_vec();

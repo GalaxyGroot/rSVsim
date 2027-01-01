@@ -20,7 +20,7 @@
 //! range and is a number, which can be used like any other:
 //! `v(out) - avg(v(out))` is a signal, `rms(v(out)) * 2` a number.
 
-use std::collections::HashMap;
+use std::{cell::Cell, collections::HashMap};
 
 use crate::{
     Bits, Sig, Val, Zs, convert, eye, func, measure,
@@ -1137,6 +1137,63 @@ fn has_signal(n: &Node) -> bool {
 }
 
 /// The signals an expression reads, and those its functions made.
+/// Reads a signal at later and later times without searching each of them.
+struct Walk<'a> {
+    sig: &'a Sig,
+    /// How many changes the last time had passed, and the time of the next.
+    passed: Cell<usize>,
+    next: Cell<Option<Zs>>,
+    /// False if the times of a file go back.
+    sorted: bool,
+}
+
+impl<'a> Walk<'a> {
+    fn new(sig: &'a Sig) -> Self {
+        Walk {
+            sig,
+            passed: Cell::new(0),
+            next: Cell::new(sig.changes.time(0)),
+            sorted: sig.changes.times().is_sorted(),
+        }
+    }
+
+    /// The value at `t`, as [`value_at`] or [`Sig::at`] gives it. `t` must
+    /// not be before the last one.
+    fn at(&self, t: Zs) -> Option<Val> {
+        if !self.sorted {
+            return if self.sig.linear {
+                value_at(self.sig, t).map(Val::Real)
+            } else {
+                self.sig.at(t)
+            };
+        }
+        let changes = &self.sig.changes;
+        while self.next.get().is_some_and(|next| next <= t) {
+            self.passed.set(self.passed.get() + 1);
+            self.next.set(changes.time(self.passed.get()));
+        }
+        let k = self.passed.get();
+        let v = changes.value(k.checked_sub(1)?)?;
+        if !self.sig.linear {
+            return Some(v);
+        }
+        let v0 = v.as_f64()?;
+        if let Some(t1) = self.next.get()
+            && let Some(v1) = changes.value(k).and_then(|v| v.as_f64())
+            && v0 != v1
+        {
+            let t0 = changes.time(k - 1)?;
+            let part = if t == t0 {
+                0.0
+            } else {
+                (t - t0) as f64 / (t1 - t0) as f64
+            };
+            return Some(Val::Real(v0 + (v1 - v0) * part));
+        }
+        Some(Val::Real(v0))
+    }
+}
+
 struct Scope<'a> {
     sigs: Vec<&'a Sig>,
     made: Vec<(Sig, String)>,
@@ -1174,13 +1231,23 @@ impl Scope<'_> {
         }
         let mut used = Vec::new();
         names(n, &mut used);
-        let by_name: HashMap<&str, &Sig> = used
+        used.sort_unstable();
+        used.dedup();
+        let inputs: Vec<(&str, Walk)> = used
             .into_iter()
-            .filter_map(|n| Some((n, self.sig(n)?)))
+            .filter_map(|n| Some((n, Walk::new(self.sig(n)?))))
             .collect();
-        let analog = by_name.values().any(|s| s.linear);
-        let mut times: Vec<Zs> =
-            by_name.values().flat_map(|s| s.changes.times()).collect();
+        let analog = inputs.iter().any(|(_, w)| w.sig.linear);
+        let mut times: Vec<Zs> = Vec::new();
+        for (i, (_, w)) in inputs.iter().enumerate() {
+            // the signals of a raw file share their times
+            let same = |(_, o): &(&str, Walk)| {
+                o.sig.changes.id()[0] == w.sig.changes.id()[0]
+            };
+            if !inputs[..i].iter().any(same) {
+                times.extend(w.sig.changes.times());
+            }
+        }
         if !analog {
             times.push(0);
         }
@@ -1189,12 +1256,7 @@ impl Scope<'_> {
         let mut changes: Vec<(Zs, Val)> = Vec::new();
         for t in times {
             let v = eval(n, &|n| {
-                let s = by_name.get(n)?;
-                if s.linear {
-                    value_at(s, t).map(Val::Real)
-                } else {
-                    s.at(t)
-                }
+                inputs.iter().find(|(name, _)| *name == n)?.1.at(t)
             })
             .to_val();
             // equal samples of an analog signal are its flat parts
@@ -1577,6 +1639,40 @@ pub fn parse_named(spec: &str) -> Result<(String, String), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_walk_gives_the_values_a_search_gives() {
+        let real = |v: f64| Val::Real(v);
+        let x = || Val::Bits("x".into());
+        let changes = [
+            vec![(5, real(1.0)), (9, real(4.0)), (9, real(-0.0)), (20, x())],
+            vec![(0, real(-0.0)), (7, real(3.5)), (8, real(3.5))],
+            vec![(3, real(1.0)), (4, real(f64::INFINITY)), (30, real(2.0))],
+            vec![(2, Val::Bits("0101".into())), (11, x()), (12, real(0.1))],
+            Vec::new(),
+        ];
+        for c in changes {
+            for linear in [true, false] {
+                let sig = Sig {
+                    name: "a".into(),
+                    changes: c.clone().into(),
+                    linear,
+                };
+                let walk = Walk::new(&sig);
+                for t in [0, 0, 1, 2, 5, 6, 7, 8, 9, 9, 10, 15, 20, 25, 30, 40]
+                {
+                    let want = if linear {
+                        value_at(&sig, t).map(Val::Real)
+                    } else {
+                        sig.at(t)
+                    };
+                    // (as text: NaN is not equal to itself, -0 is to 0)
+                    let (got, want) = (walk.at(t), want);
+                    assert_eq!(format!("{got:?}"), format!("{want:?}"), "{t}");
+                }
+            }
+        }
+    }
 
     fn sig(name: &str, ch: &[(Zs, &str)]) -> Sig {
         Sig {

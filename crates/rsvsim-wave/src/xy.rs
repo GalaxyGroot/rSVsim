@@ -91,8 +91,39 @@ fn unit_of(kind: &str) -> &'static str {
         "current" => "A",
         "frequency" => "Hz",
         "time" => "s",
+        "power" => "W",
+        "admittance" => "S",
+        "impedance" => "Ω",
+        "voltage-density" => "V/rtHz",
+        "current-density" => "A/rtHz",
+        "rad/s" => "rad/s",
         _ => "",
     }
+}
+
+/// The name and type of a vector. ngspice calls the results of some analyses
+/// voltages, `v(Transfer_function)`, which they are not.
+fn named(analysis: &str, (name, kind): &(String, String)) -> (String, String) {
+    let shown = display_name(name);
+    let inner = shown.strip_prefix("v(").and_then(|n| n.strip_suffix(')'));
+    let Some(inner) = inner else {
+        return (shown, kind.clone());
+    };
+    let (a, l) = (analysis.to_lowercase(), inner.to_lowercase());
+    let kind = if a.starts_with("pole-zero") {
+        "rad/s"
+    } else if a.starts_with("sensitivity") {
+        ""
+    } else if a.starts_with("transfer function") {
+        if l.contains("impedance") {
+            "impedance"
+        } else {
+            ""
+        }
+    } else {
+        return (shown, kind.clone());
+    };
+    (inner.to_string(), kind.into())
 }
 
 /// `1.5k`, `251.2 kHz`, `3.7 mA`: SI prefixes, 4 significant digits.
@@ -196,16 +227,21 @@ type Named = (String, Vec<(f64, f64)>, String);
 impl XyPlot {
     pub fn from_raw(p: &RawPlot) -> Self {
         let n = p.vars.len();
+        // one value for each name: all are vectors
+        let skip = usize::from(!p.is_values());
         let col = |c: &[Column], k: usize| -> Vec<f64> {
             match c.get(k) {
                 Some(c) => c.to_vec(),
                 None => vec![f64::NAN; p.len()],
             }
         };
-        let x = col(&p.columns, 0);
-        let re: Vec<Vec<f64>> = (1..n).map(|k| col(&p.columns, k)).collect();
+        let x = match skip {
+            0 => vec![0.0; p.len()],
+            _ => col(&p.columns, 0),
+        };
+        let re: Vec<Vec<f64>> = (skip..n).map(|k| col(&p.columns, k)).collect();
         let im: Vec<Vec<f64>> = if p.complex {
-            (1..n).map(|k| col(&p.imag, k)).collect()
+            (skip..n).map(|k| col(&p.imag, k)).collect()
         } else {
             Vec::new()
         };
@@ -222,18 +258,16 @@ impl XyPlot {
         if !x.is_empty() {
             segments.push((start, x.len()));
         }
-        let names: Vec<String> = p
-            .vars
-            .iter()
-            .skip(1)
-            .map(|(n, _)| display_name(n))
-            .collect();
-        let kinds: Vec<String> =
-            p.vars.iter().skip(1).map(|(_, k)| k.clone()).collect();
+        let (names, kinds): (Vec<String>, Vec<String>) =
+            p.vars.iter().skip(skip).map(|v| named(&p.name, v)).unzip();
         let labels = Self::segment_labels(&segments, &names, &kinds, &re);
-        let (x_name, x_kind) = p.vars.first().cloned().unwrap_or_default();
+        let (x_name, x_kind) = match skip {
+            0 => ("point".into(), String::new()),
+            _ => p.vars.first().cloned().unwrap_or_default(),
+        };
         let pos: Vec<f64> = x.iter().copied().filter(|v| *v > 0.0).collect();
-        let log_x = p.complex
+        let noise = p.name.to_lowercase().starts_with("noise");
+        let log_x = (p.complex || noise)
             && pos.len() == x.len()
             && pos.iter().cloned().fold(0.0, f64::max)
                 / pos.iter().cloned().fold(f64::INFINITY, f64::min)
@@ -405,6 +439,13 @@ impl XyPlot {
                     n.eq_ignore_ascii_case(&format!("v({lower})"))
                 })
             })
+            // `v(S_2_1)`: not a voltage
+            .or_else(|| {
+                let inner = lower.strip_prefix("v(")?.strip_suffix(')')?;
+                self.names
+                    .iter()
+                    .position(|n| n.eq_ignore_ascii_case(inner))
+            })
     }
 
     /// The x values and the label of each curve.
@@ -426,6 +467,19 @@ impl XyPlot {
             .map(|i| (self.re[k][i], im.map_or(0.0, |v| v[i])))
             .collect();
         Some((self.names[k].clone(), y, unit_of(&self.kinds[k]).into()))
+    }
+
+    /// The first value of each vector: its name, real and imaginary part,
+    /// and unit.
+    pub fn first_values(
+        &self,
+    ) -> impl Iterator<Item = (&str, f64, f64, &'static str)> {
+        self.names.iter().enumerate().filter_map(|(k, n)| {
+            let im = self.im.get(k).and_then(|c| c.first());
+            let re = self.re.get(k)?.first()?;
+            let unit = unit_of(&self.kinds[k]);
+            Some((n.as_str(), *re, im.copied().unwrap_or(0.0), unit))
+        })
     }
 
     /// How many curves there are, and the name of each.
@@ -480,6 +534,8 @@ impl XyPlot {
     pub(crate) fn vector_series(&self, spec: &str) -> Result<Series, String> {
         let spec = spec.trim();
         let (mut name, mut part) = match spec.rsplit_once(':') {
+            // a colon of the name itself: `c1:cap`
+            _ if self.find(spec).is_some() => (spec.to_string(), None),
             Some((n, p)) => {
                 let part = Part::parse(p).ok_or_else(|| {
                     format!(
@@ -1099,6 +1155,64 @@ mod tests {
         let l = family().curve_labels().to_vec();
         assert_eq!(l[0].as_deref(), Some("v(g)=1 V, temp=0"));
         assert_eq!(l[3].as_deref(), Some("v(g)=2 V, temp=9"));
+    }
+
+    /// An analysis with one value for each name keeps its first one, and the
+    /// names and units are what they are.
+    #[test]
+    fn single_values_have_names_and_units() {
+        let plot = |name: &str, complex: bool, vars: &[&str]| {
+            let values = vec![(1..=vars.len()).map(|k| k as f64).collect()];
+            XyPlot::from_raw(&RawPlot {
+                title: "t".into(),
+                date: String::new(),
+                name: name.into(),
+                complex,
+                vars: vars
+                    .iter()
+                    .map(|v| (v.to_string(), "voltage".to_string()))
+                    .collect(),
+                columns: columns(&values),
+                imag: if complex {
+                    columns(&values)
+                } else {
+                    Vec::new()
+                },
+            })
+        };
+        let of = |p: &XyPlot| -> Vec<(String, f64, f64, &'static str)> {
+            p.first_values()
+                .map(|(n, a, b, u)| (n.to_string(), a, b, u))
+                .collect()
+        };
+        let op = plot("Operating Point", false, &["v(in)", "v(out)"]);
+        assert_eq!(
+            of(&op),
+            [
+                ("v(in)".into(), 1.0, 0.0, "V"),
+                ("v(out)".into(), 2.0, 0.0, "V")
+            ]
+        );
+        assert!(op.series("v(in)").is_ok());
+        let pz = plot("Pole-Zero Analysis", true, &["v(pole(1))"]);
+        assert_eq!(of(&pz), [("pole(1)".into(), 1.0, 1.0, "rad/s")]);
+        let tf = plot(
+            "Transfer Function",
+            false,
+            &["v(Transfer_function)", "v(output_impedance_at_V(out))"],
+        );
+        let units: Vec<_> = of(&tf).into_iter().map(|v| (v.0, v.3)).collect();
+        assert_eq!(
+            units,
+            [
+                ("Transfer_function".into(), ""),
+                ("output_impedance_at_V(out)".into(), "Ω")
+            ]
+        );
+        // a colon in a name is no view, and the old name still finds it
+        let sens = plot("Sensitivity Analysis", false, &["v(c1:cap)"]);
+        assert!(sens.series("c1:cap").is_ok());
+        assert!(sens.series("v(c1:cap)").is_ok());
     }
 
     #[test]

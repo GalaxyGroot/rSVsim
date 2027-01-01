@@ -480,13 +480,8 @@ fn remove(dir: &Path) -> Result<(), String> {
     }
 }
 
-/// `~/.cache/rsvsim`: in the home folder because Docker Desktop and Docker
-/// from a snap can't mount every temporary folder.
 fn cache_dir() -> Result<PathBuf, String> {
-    Ok(os::home_dir()
-        .ok_or("no home folder (HOME is not set)")?
-        .join(".cache")
-        .join("rsvsim"))
+    os::cache_dir().ok_or("no home folder (HOME is not set)".into())
 }
 
 /// Look at this computer.

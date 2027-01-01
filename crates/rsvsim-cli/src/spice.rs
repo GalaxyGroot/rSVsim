@@ -14,10 +14,16 @@ use rsvsim_toolchain::{
     os,
     rc::Config,
 };
+use rsvsim_wave::{
+    raw,
+    spice_meas::{Kind, Netlist},
+    xy::{XyPlot, si6},
+};
 use serde_json::json;
 
 use crate::{
     cli::{Backend, Window},
+    compat::{self, Changed, Compat},
     output::{CmdResult, print_json},
     setup::resolve,
     sim::{Global, docker_ready, load_config},
@@ -172,6 +178,7 @@ fn docker_command(
     config: &Config,
     json: bool,
     ascii: bool,
+    compat: Option<Compat>,
     pdk: Option<&str>,
     (raw, log, circuit): (&Path, &Path, &Path),
 ) -> Result<(Command, String), String> {
@@ -199,17 +206,16 @@ fn docker_command(
         name: None,
     };
     let text = |p: &Path| p.to_string_lossy().into_owned();
-    let mut args = run.tool(
-        "ngspice",
-        &[
-            "-b".into(),
-            "-r".into(),
-            text(&raw),
-            "-o".into(),
-            text(&log),
-            text(&circuit),
-        ],
-    );
+    let mut of_ngspice = vec!["-b".to_string()];
+    of_ngspice.extend(mode(compat));
+    of_ngspice.extend([
+        "-r".into(),
+        text(&raw),
+        "-o".into(),
+        text(&log),
+        text(&circuit),
+    ]);
+    let mut args = run.tool("ngspice", &of_ngspice);
     if ascii {
         // after `run --rm`
         args.splice(
@@ -236,11 +242,20 @@ fn docker_command(
     Ok((cmd, image))
 }
 
+/// ngspice's options for `compat`.
+fn mode(compat: Option<Compat>) -> Vec<String> {
+    compat.map_or_else(Vec::new, |c| {
+        vec!["-D".into(), format!("ngbehavior={}", c.mode())]
+    })
+}
+
 pub struct SpiceOpts<'a> {
     pub circuit: &'a Path,
     pub raw: Option<&'a Path>,
     pub ascii: bool,
     pub backend: Option<Backend>,
+    pub compat: Option<Compat>,
+    pub save: &'a [String],
     pub plot: &'a [String],
     pub output: &'a Path,
     pub vision: bool,
@@ -254,14 +269,16 @@ pub struct Done {
     problems: Vec<String>,
 }
 
-/// Run ngspice on `circuit`, writing `raw`. `quiet`: print nothing.
+/// Run ngspice on `circuit`, writing `raw`. `shown`: the
+/// circuit's name for the message; without one nothing is printed.
 pub fn simulate(
     config: &Config,
     circuit: &Path,
     raw: &Path,
     backend: Option<Backend>,
+    compat: Option<Compat>,
     ascii: bool,
-    quiet: bool,
+    shown: Option<&str>,
 ) -> Result<Done, String> {
     let log = raw.with_extension("log");
     // a stale raw file must not pass for this run's result
@@ -273,8 +290,14 @@ pub fn simulate(
         _copy = translated(circuit, pdk.as_deref())?;
         let circuit = _copy.as_ref().map_or(circuit, |c| c.0.as_path());
         let files = (raw, log.as_path(), circuit);
-        let (cmd, image) =
-            docker_command(config, quiet, ascii, pdk.as_deref(), files)?;
+        let (cmd, image) = docker_command(
+            config,
+            shown.is_none(),
+            ascii,
+            compat,
+            pdk.as_deref(),
+            files,
+        )?;
         (cmd, format!("ngspice in Docker ({image})"))
     } else {
         let ngspice = find_ngspice(config).ok_or(
@@ -285,6 +308,7 @@ pub fn simulate(
         )?;
         let mut cmd = Command::new(&ngspice);
         cmd.arg("-b")
+            .args(mode(compat))
             .arg("-r")
             .arg(raw)
             .arg("-o")
@@ -295,8 +319,8 @@ pub fn simulate(
         }
         (cmd, ngspice.display().to_string())
     };
-    if !quiet {
-        eprintln!("running {ngspice} on {}", circuit.display());
+    if let Some(name) = shown {
+        eprintln!("running {ngspice} on {name}");
     }
     // ngspice prints a banner; keep it out of the way unless something fails
     let out = cmd
@@ -317,7 +341,8 @@ pub fn simulate(
         String::from_utf8_lossy(&out.stderr)
     );
     let mut seen = std::collections::HashSet::new();
-    let problems: Vec<String> = log_text
+    let other = compat.and_then(|c| compat::other_mode(&log_text, c));
+    let mut problems: Vec<String> = log_text
         .lines()
         .filter(|l| seen.insert(l.trim()))
         .filter(|l| {
@@ -334,6 +359,7 @@ pub fn simulate(
         .take(10)
         .map(|l| l.trim().to_string())
         .collect();
+    problems.extend(other);
     if !status.success() || !raw.is_file() {
         let mut msg = format!(
             "ngspice failed{} and wrote no raw file; log: {}",
@@ -364,29 +390,264 @@ pub fn simulate(
     })
 }
 
+pub fn show_changes(notes: &[String]) {
+    if !notes.is_empty() {
+        eprintln!("changed for ngspice, in a copy:");
+    }
+    for n in notes {
+        eprintln!("  {n}");
+    }
+}
+
+/// The circuit as ngspice gets it: a copy beside it, since its `.include`
+/// lines are relative to that folder; `None` if it can be used as it is.
+fn prepared(
+    circuit: &Path,
+    text: &str,
+    o: &SpiceOpts,
+) -> Result<(Option<TempCircuit>, Vec<String>), String> {
+    if o.compat.is_none() && o.save.is_empty() {
+        return Ok((None, Vec::new()));
+    }
+    let mut c = match o.compat {
+        Some(c) => compat::translate(text, c),
+        None => Changed {
+            text: text.to_string(),
+            notes: Vec::new(),
+        },
+    };
+    if !o.save.is_empty() {
+        c.text = compat::save(&c.text, &saved(o)).text;
+    }
+    let copy = TempCircuit(
+        circuit
+            .with_extension(format!("rsvsim-{}.tmp.cir", std::process::id())),
+    );
+    std::fs::write(&copy.0, &c.text)
+        .map_err(|e| format!("{}: {e}", copy.0.display()))?;
+    Ok((Some(copy), c.notes))
+}
+
+/// The signals of `--save`, and those that `--plot` needs.
+fn saved(o: &SpiceOpts) -> Vec<String> {
+    let mut names: Vec<String> = o
+        .save
+        .iter()
+        .flat_map(|s| s.split_whitespace())
+        .map(String::from)
+        .collect();
+    for v in o.plot.iter().flat_map(|p| compat::vectors(p)) {
+        if !names.iter().any(|n| n.eq_ignore_ascii_case(&v)) {
+            names.push(v);
+        }
+    }
+    names
+}
+
+/// What a run tells besides its curves.
+#[derive(Default)]
+struct Results {
+    meas: Vec<wave::MeasRow>,
+    /// Analyses with one value for each name, and how many more there are.
+    values: Vec<(String, Vec<Value>, usize)>,
+    notes: Vec<String>,
+}
+
+struct Value {
+    name: String,
+    re: f64,
+    im: f64,
+    unit: &'static str,
+}
+
+/// So many values of an analysis are shown; the file has all.
+const SHOWN: usize = 30;
+
+/// Read the results that need no plot. Only when the circuit asks for some:
+/// the file can be large.
+fn results(text: &str, raw: &Path, o: &SpiceOpts) -> Results {
+    let mut out = Results::default();
+    let net = Netlist::parse(text).unwrap_or_else(|e| {
+        out.notes.push(e);
+        Netlist::default()
+    });
+    let has = |word: &str| {
+        text.lines().any(|l| {
+            l.split_whitespace()
+                .next()
+                .is_some_and(|w| w.eq_ignore_ascii_case(word))
+        })
+    };
+    if has(".four") {
+        out.notes.push(format!(
+            "ngspice runs no .four line when it writes a raw file; use \
+             `rsvsim calc {} \"thd(v(out), 1k)\"`",
+            raw.display()
+        ));
+    }
+    let values = [".op", ".tf", ".pz", ".sens", ".noise"];
+    if net.statements.is_empty()
+        && o.save.is_empty()
+        && !values.iter().any(|w| has(w))
+    {
+        return out;
+    }
+    let plots = std::fs::read(raw)
+        .map_err(|e| e.to_string())
+        .and_then(|b| raw::parse(&b));
+    let plots = match plots {
+        Ok(p) => p,
+        Err(e) => {
+            out.notes.push(format!("{}: {e}", raw.display()));
+            return out;
+        }
+    };
+    let none =
+        |k: Kind, _: &str| Err(format!("the run has no {} analysis", k.name()));
+    out.meas = wave::meas_rows(&net, &|k| wave::raw_plot(&plots, k), &none);
+    for p in plots.iter().filter(|p| p.is_values()) {
+        let xy = XyPlot::from_raw(p);
+        let mut v: Vec<Value> = xy
+            .first_values()
+            .map(|(name, re, im, unit)| Value {
+                name: name.into(),
+                re,
+                im,
+                unit,
+            })
+            .collect();
+        // hundreds of parameters, most of no influence
+        if p.name.to_lowercase().starts_with("sens") {
+            v.retain(|v| v.re != 0.0);
+            v.sort_by(|a, b| b.re.abs().total_cmp(&a.re.abs()));
+        }
+        let more = v.len().saturating_sub(SHOWN);
+        out.values.push((p.name.clone(), v, more));
+    }
+    // ngspice leaves out a name it does not know without a word
+    let known = |name: &str| {
+        let n = name.to_lowercase();
+        plots.iter().flat_map(|p| &p.vars).any(|(v, _)| {
+            let v = raw::display_name(v).to_lowercase();
+            v == n || v == format!("v({n})") || v == format!("i({n})")
+        })
+    };
+    if !o.save.is_empty() {
+        for n in saved(o) {
+            if n != "all" && !known(&raw::display_name(&n)) {
+                let hint = if n.starts_with(['i', 'I']) {
+                    "; the current of a part is `@r1[i]`"
+                } else {
+                    ""
+                };
+                out.notes
+                    .push(format!("ngspice has no `{n}` to save{hint}"));
+            }
+        }
+    }
+    out
+}
+
+impl Results {
+    fn print(&self, circuit: &str) {
+        for (analysis, values, more) in &self.values {
+            println!("{analysis}:");
+            for v in values.iter().take(SHOWN) {
+                let text = if v.im == 0.0 && v.re.abs() >= 1e15 {
+                    format!("{:e} {}", v.re, v.unit).trim_end().to_string()
+                } else if v.im == 0.0 && v.unit.is_empty() {
+                    format!("{:.6e}", v.re)
+                } else if v.im == 0.0 {
+                    si6(v.re, v.unit)
+                } else {
+                    let sign = if v.im < 0.0 { '-' } else { '+' };
+                    let text =
+                        format!("{:.6e} {sign} {:.6e}j", v.re, v.im.abs());
+                    format!("{text} {}", v.unit).trim_end().to_string()
+                };
+                println!("  {:<28}= {text}", v.name);
+            }
+            if *more > 0 {
+                println!("  and {more} more in the raw file");
+            }
+        }
+        wave::print_meas(&self.meas, circuit);
+    }
+
+    fn values_json(&self) -> Vec<serde_json::Value> {
+        let rows = self.values.iter().flat_map(|(a, values, _)| {
+            values.iter().map(move |v| {
+                json!({
+                    "analysis": a, "name": v.name, "value": v.re,
+                    "imag": v.im, "unit": v.unit,
+                })
+            })
+        });
+        rows.collect()
+    }
+}
+
 pub fn run(g: Global, o: SpiceOpts) -> CmdResult {
     if !o.circuit.is_file() {
         return Err(format!("{} is not a file", o.circuit.display()));
+    }
+    let name = o.circuit.display().to_string();
+    let bytes = std::fs::read(o.circuit).map_err(|e| format!("{name}: {e}"))?;
+    let text = compat::decode(&bytes);
+    if let Some(n) = compat::spectre(&text) {
+        return Err(format!(
+            "{name}:{n}: this is a Spectre circuit, and ngspice reads only \
+             SPICE. Write the netlist again as HSPICE or SPICE from your \
+             schematic, then use `--compat hspice`"
+        ));
     }
     let config = load_config()?;
     let raw = o
         .raw
         .map(Path::to_path_buf)
         .unwrap_or_else(|| o.circuit.with_extension("raw"));
+    let (copy, notes) = prepared(o.circuit, &text, &o)?;
+    if !g.json {
+        show_changes(&notes);
+    }
+    let circuit = copy.as_ref().map_or(o.circuit, |c| c.0.as_path());
+    let done = {
+        let shown = (!g.json).then_some(name.as_str());
+        simulate(&config, circuit, &raw, o.backend, o.compat, o.ascii, shown)
+    };
+    let text = match &copy {
+        Some(c) => std::fs::read_to_string(&c.0).unwrap_or(text),
+        None => text,
+    };
+    drop(copy);
     let Done {
         log,
         ngspice,
         problems,
-    } = simulate(&config, o.circuit, &raw, o.backend, o.ascii, g.json)?;
+    } = done.map_err(|mut e| {
+        for h in compat::hints(&text, o.compat) {
+            e.push_str(&format!("\n  {h}"));
+        }
+        e
+    })?;
+    let found = results(&text, &raw, &o);
     if g.json && o.plot.is_empty() && !o.vision {
-        print_json(
-            &json!({ "ok": true, "raw": raw, "log": log, "ngspice": ngspice }),
-        );
+        let all = [problems, found.notes.clone()].concat();
+        print_json(&json!({
+            "ok": true, "raw": raw, "log": log, "ngspice": ngspice,
+            "changed": notes, "notes": all,
+            "measures": wave::meas_json(&found.meas),
+            "values": found.values_json(),
+        }));
     } else if !g.json {
         eprintln!("wrote {} (log {})", raw.display(), log.display());
         for p in &problems {
             eprintln!("  ngspice: {p}");
         }
+        for n in &found.notes {
+            eprintln!("  {n}");
+        }
+        found.print(&name);
     }
     let raw_text = raw.to_string_lossy().into_owned();
     if !o.plot.is_empty() {

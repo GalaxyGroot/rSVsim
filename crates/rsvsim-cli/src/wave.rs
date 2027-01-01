@@ -1453,6 +1453,45 @@ pub fn meas_rows(
     out
 }
 
+pub fn meas_json(rows: &[MeasRow]) -> Vec<serde_json::Value> {
+    let row = |m: &MeasRow| {
+        let mut v = json!({
+            "name": m.name, "analysis": m.analysis, "line": m.line,
+            "curve": m.curve,
+        });
+        match &m.result {
+            Ok(f) => {
+                v["value"] = json!(f.value);
+                v["at"] = json!(f.at);
+            }
+            Err(e) => v["error"] = json!(e),
+        }
+        v
+    };
+    rows.iter().map(row).collect()
+}
+
+/// A line for each measurement of `circuit`.
+pub fn print_meas(rows: &[MeasRow], circuit: &str) {
+    for m in rows {
+        let curve = m
+            .curve
+            .as_ref()
+            .map_or_else(String::new, |l| format!("   ({l})"));
+        match &m.result {
+            Ok(f) => {
+                let at =
+                    f.at.map_or_else(String::new, |x| format!("   at {x:.6e}"));
+                println!("{:<20}= {:.6e}{at}{curve}", m.name, f.value);
+            }
+            Err(e) => println!(
+                "{:<20}  failed: {e} ({circuit}:{}){curve}",
+                m.name, m.line
+            ),
+        }
+    }
+}
+
 /// `rsvsim wave meas`: the `.meas` lines of a netlist on a finished run.
 pub fn meas(g: Global, circuit: &str, results: &str) -> CmdResult {
     let cwd = std::env::current_dir()
@@ -1493,43 +1532,13 @@ pub fn meas(g: Global, circuit: &str, results: &str) -> CmdResult {
     };
     let found = meas_rows(&net, &|k| raw_plot(&plots, k), &other);
     let failed = found.iter().filter(|r| r.result.is_err()).count();
-    let mut rows = Vec::new();
-    for m in found {
-        if g.json {
-            let mut v = json!({
-                "name": m.name, "analysis": m.analysis, "line": m.line,
-                "curve": m.curve,
-            });
-            match &m.result {
-                Ok(f) => {
-                    v["value"] = json!(f.value);
-                    v["at"] = json!(f.at);
-                }
-                Err(e) => v["error"] = json!(e),
-            }
-            rows.push(v);
-            continue;
-        }
-        let curve = m
-            .curve
-            .as_ref()
-            .map_or_else(String::new, |l| format!("   ({l})"));
-        match &m.result {
-            Ok(f) => {
-                let at =
-                    f.at.map_or_else(String::new, |x| format!("   at {x:.6e}"));
-                println!("{:<20}= {:.6e}{at}{curve}", m.name, f.value);
-            }
-            Err(e) => println!(
-                "{:<20}  failed: {e} ({circuit}:{}){curve}",
-                m.name, m.line
-            ),
-        }
+    if !g.json {
+        print_meas(&found, circuit);
     }
     if g.json {
         print_json(&json!({
             "ok": failed == 0, "circuit": circuit, "file": path,
-            "failed": failed, "results": rows,
+            "failed": failed, "results": meas_json(&found),
         }));
     }
     Ok(if failed == 0 {

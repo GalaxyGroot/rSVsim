@@ -18,6 +18,7 @@ pub mod history;
 pub mod measure;
 pub mod meter;
 pub mod param;
+pub mod peaks;
 pub mod plot;
 pub mod raw;
 pub mod samples;

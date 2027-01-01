@@ -97,6 +97,7 @@ pub fn exe_request(
         timing: true,
         extra_cxx: Vec::new(),
         jobs: 0,
+        cache: None,
     }
 }
 

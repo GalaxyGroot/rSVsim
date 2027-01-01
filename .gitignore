@@ -6,6 +6,11 @@ build/
 .DS_Store
 # per-project overrides may contain machine paths (docs/plan.md 2c)
 .rsvsimrc
+# results of the SPICE examples
+/examples/spice-compat/*/*.raw
+/examples/spice-compat/*/*.log
+/examples/spice-compat/*/*.png
+/examples/spice-compat/*/*.svg
 # release packaging (release.yml)
 /dist/
 /notes.md

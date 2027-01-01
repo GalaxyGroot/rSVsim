@@ -22,6 +22,7 @@ use std::{
         mpsc::{Receiver, channel},
     },
     thread,
+    time::{Duration, Instant},
 };
 
 use rsvsim_project::Project;
@@ -98,6 +99,9 @@ impl Program {
         })
     }
 }
+
+/// How long a simulation that has ended may take to close its files.
+const CLOSING: Duration = Duration::from_secs(30);
 
 /// One running simulation.
 struct Sim {
@@ -202,6 +206,12 @@ impl Sim {
         let _ = writeln!(self.stdin, "quit");
         let _ = self.stdin.flush();
         let _ = self.recv();
+        // it still has to write the end of its trace
+        let end = Instant::now() + CLOSING;
+        while matches!(self.child.try_wait(), Ok(None)) && Instant::now() < end
+        {
+            thread::sleep(Duration::from_millis(1));
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }

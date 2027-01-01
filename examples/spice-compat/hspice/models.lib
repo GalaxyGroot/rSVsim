@@ -1,0 +1,22 @@
+* Simple transistors with corners, as an HSPICE library is laid out.
+* These are made-up values, not a real process.
+
+.lib tt
+.param dvt=0
+.lib "models.lib" mos
+.endl tt
+
+.lib ss
+.param dvt=50m
+.lib "models.lib" mos
+.endl ss
+
+.lib ff
+.param dvt=-50m
+.lib "models.lib" mos
+.endl ff
+
+.lib mos
+.model nch nmos level=1 vto='0.45+dvt'  kp=300u lambda=0.1 tox=4n cgso=0.3n cgdo=0.3n
+.model pch pmos level=1 vto='-0.45-dvt' kp=100u lambda=0.1 tox=4n cgso=0.3n cgdo=0.3n
+.endl mos

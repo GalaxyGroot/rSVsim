@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.18
+
+- `rsvsim spice` shows the results of the circuit's `.meas` lines, which ngspice itself leaves out when it writes a raw
+  file, and the values of `.op`, `.tf`, `.pz`, `.sens` and `.noise` analyses.
+- `rsvsim spice --compat hspice|ltspice|pspice` (and `rsvsim sweep`) runs circuits written for other simulators, and
+  says which lines it changed or ngspice can't read. `examples/spice-compat` has a circuit of each.
+- `rsvsim spice --save "v(out)"` saves only the signals you name, for smaller files.
+- Raw files: those of ngspice 47 with `.options interp` open, all values of an operating point are there, and poles,
+  sensitivities, impedances and noise have their names and units.
+- `rsvsim debug --trace` no longer leaves an empty trace file now and then.
+- Large waveforms are drawn much faster, and a new project builds faster after the first one.
+
 ## 0.1.17
 
 - Waveforms take much less memory: a 48 MB raw file with two signals needs 184 MB in the window instead of 388 MB, and

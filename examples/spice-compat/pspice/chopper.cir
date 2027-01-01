@@ -1,0 +1,27 @@
+* Chopper with a switch, written for PSpice
+*
+* PSpice only: VSWITCH, PARAMS: of a subcircuit, E source with TABLE, IF()
+.PARAM FREQ=50k
+VIN in 0 12
+VG  g  0 PULSE(0 5 0 100n 100n {0.4/FREQ} {1/FREQ})
+S1  in sw g 0 SMOD
+D1  0 sw DFAST 2
+L1  sw out 220u
+C1  out 0 47u
+X1  out 0 LOAD PARAMS: R=6
+* limits the output to 0..5 V, for a monitor
+EMON mon 0 TABLE {V(out)} = (0,0) (5,5)
+RMON mon 0 1k
+BOK ok 0 V={IF(V(out)>4, 1, 0)}
+ROK ok 0 1k
+
+.SUBCKT LOAD a b PARAMS: R=1
+R1 a b {R}
+.ENDS
+
+.MODEL SMOD VSWITCH(RON=0.05 ROFF=1Meg VON=3 VOFF=1)
+.MODEL DFAST D(IS=1n RS=0.02 N=1.1)
+.TRAN 200n 4m
+.MEAS TRAN vout AVG V(out) FROM=3m TO=4m
+.MEAS TRAN ripple PP V(out) FROM=3m TO=4m
+.END

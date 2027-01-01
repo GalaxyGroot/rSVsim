@@ -5,6 +5,8 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand, ValueEnum};
 
+use crate::compat::Compat;
+
 #[derive(Parser)]
 #[command(
     name = "rsvsim",
@@ -270,6 +272,15 @@ pub enum Command {
         /// native).
         #[arg(long, value_enum)]
         backend: Option<Backend>,
+        /// The circuit was written for this simulator. What ngspice reads
+        /// differently is changed in a copy, and each change is shown.
+        #[arg(long, value_enum, value_name = "SIMULATOR")]
+        compat: Option<Compat>,
+        /// Save only these signals, `v(out)` or `i(v1)`, and those of the
+        /// .meas lines and --plot (repeatable; default: all). Other signals
+        /// then need another run.
+        #[arg(long, value_name = "SIGNAL")]
+        save: Vec<String>,
         /// Plot these signals afterwards (as for `rsvsim plot`), to --output.
         #[arg(long = "plot", value_name = "SIGNAL")]
         plot: Vec<String>,
@@ -318,6 +329,9 @@ pub enum Command {
         /// Where ngspice runs, as for `rsvsim spice`.
         #[arg(long, value_enum)]
         backend: Option<Backend>,
+        /// The simulator the circuit was written for, as for `rsvsim spice`.
+        #[arg(long, value_enum, value_name = "SIMULATOR")]
+        compat: Option<Compat>,
         /// Open the .raw result in rsvsim-vision.
         #[arg(long)]
         vision: bool,

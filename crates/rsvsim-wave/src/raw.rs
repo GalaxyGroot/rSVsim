@@ -69,6 +69,26 @@ impl RawPlot {
         }) && !self.complex
     }
 
+    /// True for an analysis that gives one value for each name, so that no
+    /// vector is the scale: an operating point, poles and zeros, ...
+    pub fn is_values(&self) -> bool {
+        let l = self.name.to_lowercase();
+        let named = [
+            "operating point",
+            "transfer function",
+            "pole-zero",
+            "sensitivity",
+            "integrated noise",
+        ]
+        .iter()
+        .any(|n| l.starts_with(n));
+        let swept = self
+            .vars
+            .first()
+            .is_some_and(|(_, t)| t.eq_ignore_ascii_case("frequency"));
+        named && !swept && self.len() == 1
+    }
+
     /// The plot as a raw file (text), which ngspice reads too.
     pub fn write(&self) -> String {
         let mut s = format!(
@@ -319,6 +339,9 @@ fn read_binary(
     let n = plot.vars.len();
     let per = if plot.complex { 16 } else { 8 };
     let need = npoints * n * per;
+    if let Some(end) = repeated(bytes, pos, n * per, npoints) {
+        return Ok(read_repeated(bytes, pos..end, plot));
+    }
     if bytes.len() < pos + need {
         return Err(format!(
             "the binary data is cut short ({} of {need} bytes)",
@@ -338,6 +361,61 @@ fn read_binary(
         plot.imag = (0..n).map(|k| column(k, 8)).collect();
     }
     Ok(pos + need)
+}
+
+/// With `.options interp` ngspice 47 writes points several times to a binary
+/// file and counts each once. Where such data ends; `None` if it is not like
+/// that: a file with other data is not guessed at.
+fn repeated(
+    bytes: &[u8],
+    pos: usize,
+    row: usize,
+    npoints: usize,
+) -> Option<usize> {
+    let rest = bytes.get(pos + npoints.checked_mul(row)?..)?;
+    let blank = |b: &[u8]| b.iter().all(u8::is_ascii_whitespace);
+    if row == 0 || rest.starts_with(b"Title:") || blank(rest) {
+        return None;
+    }
+    let data = &bytes[pos..];
+    let rows = data
+        .chunks(row)
+        .take_while(|r| r.len() == row && !r.starts_with(b"Title:"));
+    let (mut count, mut different) = (0, 0);
+    let mut last: Option<&[u8]> = None;
+    for r in rows {
+        count += 1;
+        different += usize::from(last != Some(r));
+        last = Some(r);
+    }
+    let after = &data[count * row..];
+    (different == npoints && (after.starts_with(b"Title:") || blank(after)))
+        .then_some(pos + count * row)
+}
+
+/// The data of [`repeated`], each point once.
+fn read_repeated(
+    bytes: &[u8],
+    at: std::ops::Range<usize>,
+    plot: &mut RawPlot,
+) -> usize {
+    let per = if plot.complex { 16 } else { 8 };
+    let mut rows: Vec<&[u8]> =
+        bytes[at.clone()].chunks(plot.vars.len() * per).collect();
+    rows.dedup();
+    let column = |k: usize, part: usize| -> Column {
+        let first = k * per + part;
+        let value = |r: &&[u8]| {
+            f64::from_le_bytes(r[first..first + 8].try_into().unwrap_or([0; 8]))
+        };
+        Arc::new(rows.iter().map(value).collect())
+    };
+    let n = plot.vars.len();
+    plot.columns = (0..n).map(|k| column(k, 0)).collect();
+    if plot.complex {
+        plot.imag = (0..n).map(|k| column(k, 8)).collect();
+    }
+    at.end
 }
 
 /// `DC transfer characteristic` is `DC analysis`; others keep their words.
@@ -503,6 +581,34 @@ Values:
         let a = parse(ASCII.as_bytes()).unwrap()[0].signals();
         let b = p[1].signals();
         assert_eq!(a[0].changes, b[0].changes, "ASCII and binary agree");
+    }
+
+    /// ngspice 47 with `.options interp`: points written several times,
+    /// each counted once.
+    #[test]
+    fn repeated_points_are_read_once() {
+        let plot = |times: &[usize], count: usize| -> Vec<u8> {
+            let mut b = format!(
+                "Title: x\nPlotname: Transient Analysis\nFlags: real\n\
+                 No. Variables: 2\nNo. Points: {count}\nVariables:\n\
+                 \t0\ttime\ttime\n\t1\tv(a)\tvoltage\nBinary:\n"
+            )
+            .into_bytes();
+            for (i, n) in times.iter().enumerate() {
+                let i = i as f64;
+                for _ in 0..*n {
+                    b.extend(i.to_le_bytes());
+                    b.extend((i * 2.0).to_le_bytes());
+                }
+            }
+            b
+        };
+        let file = [plot(&[3, 1, 2], 3), plot(&[1, 1], 2)].concat();
+        let p = parse(&file).unwrap();
+        assert_eq!((p[0].len(), p[1].len()), (3, 2));
+        assert_eq!(*p[0].columns[1], [0.0, 2.0, 4.0]);
+        // not as many different points as it says
+        assert!(parse(&plot(&[3, 1, 2], 4)).is_err());
     }
 
     #[test]

@@ -124,11 +124,10 @@ pub fn resolve_style(sig: &Sig, style: Style) -> Style {
             return style;
         }
         // (a calculated signal can start with an unknown value)
-        let first = || sig.changes.iter().take(100).map(|(_, v)| v);
-        let one_bit = |v: Val| matches!(v, Val::Bits(b) if b.len() == 1);
-        if sig.linear || first().any(|v| matches!(v, Val::Real(_))) {
+        let (real, one_bit) = sig.changes.kinds(100);
+        if sig.linear || real {
             Style::Analog
-        } else if !sig.changes.is_empty() && first().all(one_bit) {
+        } else if !sig.changes.is_empty() && one_bit {
             Style::Digital
         } else {
             Style::Hex
@@ -708,17 +707,25 @@ fn curve_color(k: usize) -> &'static str {
 
 /// The lowest and highest value, a little apart for a constant.
 pub fn value_range(pts: impl Iterator<Item = (Zs, f64)>) -> Option<(f64, f64)> {
+    extent(pts).map(apart)
+}
+
+/// The lowest and highest value.
+pub fn extent(pts: impl Iterator<Item = (Zs, f64)>) -> Option<(f64, f64)> {
     let (lo, hi) = pts
         .filter(|p| p.1.is_finite())
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| {
             (a.min(p.1), b.max(p.1))
         });
-    if !lo.is_finite() {
-        None
-    } else if hi - lo < 1e-30 {
-        Some((lo - 1.0, hi + 1.0))
+    lo.is_finite().then_some((lo, hi))
+}
+
+/// The range to show for values from `lo` to `hi`.
+pub fn apart((lo, hi): (f64, f64)) -> (f64, f64) {
+    if hi - lo < 1e-30 {
+        (lo - 1.0, hi + 1.0)
     } else {
-        Some((lo, hi))
+        (lo, hi)
     }
 }
 

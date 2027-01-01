@@ -11,6 +11,7 @@
 //! - [`select`]: choose the compiler and Verilator (explicit, .rsvsimrc, detected)
 //! - [`driver`]: the build driver: `verilator_bin` (no Perl) + parallel C++
 //!   compile + link (no make)
+//! - [`runtime`]: Verilator's own C++, compiled once for all projects
 
 pub mod coverage;
 pub mod cxx;
@@ -20,6 +21,7 @@ pub mod driver;
 pub mod makejson;
 pub mod os;
 pub mod rc;
+pub mod runtime;
 pub mod select;
 pub mod verilator;
 

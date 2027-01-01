@@ -94,8 +94,9 @@ jobs:
           mkdir -p "dist/$name/assets"   # the pictures in README.md
           cp -R assets/images assets/logo "dist/$name/assets/"
           mkdir -p "dist/$name/examples"   # what `rsvsim run --example` writes
-          cp -R examples/counter "dist/$name/examples/"
+          cp -R examples/counter examples/spice-compat "dist/$name/examples/"
           test -f "dist/$name/examples/counter/tb/tb_counter.sv"
+          test -f "dist/$name/examples/spice-compat/README.md"
           cd dist
           if [ "${{ matrix.archive }}" = zip ]; then
             7z a -tzip "$name.zip" "$name" > /dev/null

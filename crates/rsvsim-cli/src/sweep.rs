@@ -16,6 +16,7 @@ use serde_json::json;
 
 use crate::{
     cli::Backend,
+    compat::{self, Compat},
     output::{CmdResult, print_json},
     sim::{Global, load_config},
     spice, wave,
@@ -36,6 +37,7 @@ pub struct Opts<'a> {
     pub keep: Option<&'a Path>,
     pub jobs: Option<usize>,
     pub backend: Option<Backend>,
+    pub compat: Option<Compat>,
     pub vision: bool,
 }
 
@@ -119,8 +121,9 @@ impl Job<'_> {
             &files.circuit,
             &files.raw,
             self.o.backend,
+            self.o.compat,
             false,
-            true,
+            None,
         )
         // the files are gone when it is read
         .map_err(|e| e.replace(&format!(".{id}.tmp"), ""))?;
@@ -287,7 +290,14 @@ pub fn run(g: Global, o: Opts) -> CmdResult {
     let runs = param::combinations(&sweeps)?;
     let bytes = fs::read(o.circuit)
         .map_err(|e| format!("can't read {}: {e}", o.circuit.display()))?;
-    let netlist = String::from_utf8_lossy(&bytes).into_owned();
+    let mut netlist = compat::decode(&bytes);
+    if let Some(c) = o.compat {
+        let changed = compat::translate(&netlist, c);
+        if !g.json {
+            spice::show_changes(&changed.notes);
+        }
+        netlist = changed.text;
+    }
     // mistakes show before anything runs
     for s in &sweeps {
         param::set(&netlist, &s.name, &s.values[0])?;

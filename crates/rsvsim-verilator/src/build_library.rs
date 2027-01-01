@@ -9,6 +9,8 @@
 // driver (`rsvsim_toolchain::driver`: verilator_bin + `--make json` + its own
 // parallel compile and link) instead of `verilator --build` (Perl + make) and
 // a GNU/Apple `-whole-archive` link. See rSVsim/docs/plan.md.
+// 2026-12-31: uses the compiled copies of Verilator's runtime that projects
+// share.
 
 //! See the documentation for [`build_library`].
 
@@ -624,6 +626,7 @@ pub fn build_library(
         timing: false,
         extra_cxx,
         jobs: 0,
+        cache: rsvsim_toolchain::os::cache_dir(),
     };
     if let Err(e) = driver::build(&request, &|_| {}) {
         whatever!("Failed to build the Verilated model: {e}");

@@ -4,6 +4,7 @@
 
 mod calc;
 mod cli;
+mod compat;
 mod config;
 mod debug;
 mod doctor;
@@ -307,6 +308,8 @@ fn start() -> ExitCode {
             raw,
             ascii,
             backend,
+            compat,
+            save,
             plot,
             output,
             vision,
@@ -317,6 +320,8 @@ fn start() -> ExitCode {
                 raw: raw.as_deref(),
                 ascii: *ascii,
                 backend: *backend,
+                compat: *compat,
+                save,
                 plot,
                 output,
                 vision: *vision,
@@ -331,6 +336,7 @@ fn start() -> ExitCode {
             keep,
             jobs,
             backend,
+            compat,
             vision,
         } => sweep::run(
             g,
@@ -343,6 +349,7 @@ fn start() -> ExitCode {
                 keep: keep.as_deref(),
                 jobs: *jobs,
                 backend: *backend,
+                compat: *compat,
                 vision: *vision,
             },
         ),

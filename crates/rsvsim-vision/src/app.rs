@@ -16,7 +16,7 @@ use rsvsim_wave::{
     Sig, Val, Zs,
     analysis::Level,
     format_time, parse_time,
-    plot::{self, Style, axis_unit, radix_text, segments, tick_step},
+    plot::{self, Style, axis_unit, radix_text, tick_step},
 };
 
 use crate::calculator::Calculator;
@@ -26,6 +26,7 @@ use crate::model::{
     Model, PALETTE_LEN, Plots, Scope, Units, contains_ci, session_path,
     tick_text, y_axis,
 };
+use crate::reduced::Run;
 use crate::spectrum::SpectrumPanel;
 use crate::tabs::{Ask, Chrome, Nav, Page};
 use crate::theme::p;
@@ -240,6 +241,7 @@ pub struct App {
     /// the column does not jump while a cursor moves.
     value_chars: HashMap<String, usize>,
     overview: crate::overview::Overview,
+    reduced: crate::reduced::Reduced,
     /// For the window around it: open a file, close the tab.
     asks: Vec<Ask>,
     /// Where File ▸ Save session writes.
@@ -439,6 +441,7 @@ impl App {
             drag: None,
             value_chars: HashMap::new(),
             overview: Default::default(),
+            reduced: Default::default(),
             asks: Vec::new(),
             session,
         }
@@ -1922,6 +1925,7 @@ impl App {
 
     /// The waves: one window or more, each with its own zoom and cursors.
     fn waves(&mut self, ui: &mut egui::Ui) {
+        self.reduced.next_frame();
         let avail = ui.available_rect_before_wrap();
         let (rect, _) = ui.allocate_exact_size(avail.size(), Sense::hover());
         let mut drawn = Vec::new();
@@ -3168,9 +3172,9 @@ impl App {
         let mut units = Units::default();
         let axis: Vec<usize> =
             curves.iter().map(|c| units.of(c.unit)).collect();
-        let points: Vec<_> = curves
+        let extents: Vec<_> = curves
             .iter()
-            .map(|c| plot::curve(c.sig, from, to))
+            .map(|c| self.reduced.extent(c.sig, (from, to)))
             .collect();
         let mut scales = vec![
             Scale {
@@ -3182,12 +3186,12 @@ impl App {
             units.len()
         ];
         for (side, scale) in scales.iter_mut().enumerate() {
-            let Some((lo, hi)) = plot::value_range(
-                axis.iter()
-                    .zip(&points)
-                    .filter(|(a, _)| **a == side)
-                    .flat_map(|(_, p)| p.clone()),
-            ) else {
+            let all = axis
+                .iter()
+                .zip(&extents)
+                .filter_map(|(a, e)| e.filter(|_| *a == side))
+                .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
+            let Some((lo, hi)) = all.map(plot::apart) else {
                 continue;
             };
             let n = ((bot - top) / 40.0).clamp(2.0, 12.0) as usize;
@@ -3234,10 +3238,18 @@ impl App {
             [r.left_top(), r.left_bottom()],
             Stroke::new(1.0_f32, p().grid),
         );
-        for ((c, pts), a) in curves.iter().zip(&points).zip(&axis) {
+        for (c, a) in curves.iter().zip(&axis) {
             let scale = scales[*a];
-            let pts = pts.clone().map(|(t, v)| Pos2::new(x_of(t), scale.y(v)));
-            inside.add(Shape::line(thin(pts), Stroke::new(c.width, c.color)));
+            let pts = self.reduced.line(
+                c.sig,
+                (from, to),
+                view,
+                r,
+                (top, bot),
+                (scale.lo, scale.hi),
+                |v| scale.y(v),
+            );
+            inside.add(Shape::line(pts, Stroke::new(c.width, c.color)));
         }
         // a dot where a cursor crosses a curve
         for t in [self.m.cursor_a, self.m.cursor_b].into_iter().flatten() {
@@ -3327,41 +3339,36 @@ impl App {
         from: Zs,
         to: Zs,
     ) {
-        let view = self.m.view;
-        let x_of = |t: Zs| {
-            view.t_to_x(t as f64, r.left(), r.width())
-                .clamp(r.left(), r.right())
-        };
-        let segs = segments(sig, from, to);
         let (top, bot) = (r.top() + 4.0, r.bottom() - 4.0);
+        let dense = |a: f32, b: f32| {
+            painter.rect_filled(
+                Rect::from_min_max(
+                    Pos2::new(a, top),
+                    Pos2::new(b.max(a + 1.0), bot),
+                ),
+                CornerRadius::ZERO,
+                c.gamma_multiply(0.5),
+            );
+        };
+        let least = if style == Style::Digital { 1.0 } else { 2.0 };
+        let view = self.m.view;
+        let runs = self.reduced.runs(sig, (from, to), view, r, least);
         match style {
             Style::Digital => {
                 let mut last: Option<f32> = None;
-                let mut dense: Option<(f32, f32)> = None;
-                let flush = |d: &mut Option<(f32, f32)>| {
-                    if let Some((a, b)) = d.take() {
-                        painter.rect_filled(
-                            Rect::from_min_max(
-                                Pos2::new(a, top),
-                                Pos2::new(b.max(a + 1.0), bot),
-                            ),
-                            CornerRadius::ZERO,
-                            c.gamma_multiply(0.5),
-                        );
-                    }
-                };
-                for (t0, t1, v) in segs {
-                    let (x0, x1) = (x_of(t0), x_of(t1));
-                    if x1 - x0 < 1.0 {
-                        dense = Some(dense.map_or((x0, x1), |(a, _)| (a, x1)));
-                        last = None;
-                        continue;
-                    }
-                    flush(&mut dense);
+                for run in runs.iter() {
+                    let (x0, x1, v) = match run {
+                        Run::Value(x0, x1, v) => (*x0, *x1, v),
+                        Run::Dense(x0, x1) => {
+                            dense(*x0, *x1);
+                            last = None;
+                            continue;
+                        }
+                    };
                     let bit = match v {
                         Some(Val::Bits(b)) => b.bit(0).unwrap_or('x'),
                         Some(Val::Real(x)) => {
-                            if x != 0.0 {
+                            if *x != 0.0 {
                                 '1'
                             } else {
                                 '0'
@@ -3411,27 +3418,17 @@ impl App {
                         }
                     }
                 }
-                flush(&mut dense);
             }
             _ => {
                 let mid = (top + bot) / 2.0;
-                let mut dense: Option<(f32, f32)> = None;
-                for (t0, t1, v) in segs {
-                    let (x0, x1) = (x_of(t0), x_of(t1));
-                    if x1 - x0 < 2.0 {
-                        dense = Some(dense.map_or((x0, x1), |(a, _)| (a, x1)));
-                        continue;
-                    }
-                    if let Some((a, b)) = dense.take() {
-                        painter.rect_filled(
-                            Rect::from_min_max(
-                                Pos2::new(a, top),
-                                Pos2::new(b.max(a + 1.0), bot),
-                            ),
-                            CornerRadius::ZERO,
-                            c.gamma_multiply(0.5),
-                        );
-                    }
+                for run in runs.iter() {
+                    let (x0, x1, v) = match run {
+                        Run::Value(x0, x1, v) => (*x0, *x1, v),
+                        Run::Dense(x0, x1) => {
+                            dense(*x0, *x1);
+                            continue;
+                        }
+                    };
                     let Some(v) = v else { continue };
                     let unknown =
                         matches!(v, Val::Bits(_)) && v.as_u128().is_none();
@@ -3450,7 +3447,7 @@ impl App {
                         col.gamma_multiply(0.18),
                         Stroke::new(1.0_f32, col),
                     ));
-                    let text = radix_text(&v, style);
+                    let text = radix_text(v, style);
                     let w = text.chars().count() as f32 * 7.0 + 8.0;
                     if w < x1 - x0 {
                         painter.text(
@@ -3461,16 +3458,6 @@ impl App {
                             p().text,
                         );
                     }
-                }
-                if let Some((a, b)) = dense {
-                    painter.rect_filled(
-                        Rect::from_min_max(
-                            Pos2::new(a, top),
-                            Pos2::new(b.max(a + 1.0), bot),
-                        ),
-                        CornerRadius::ZERO,
-                        c.gamma_multiply(0.5),
-                    );
                 }
             }
         }

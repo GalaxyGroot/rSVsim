@@ -322,6 +322,25 @@ image `--backend docker` simulates Verilog in, so it needs Verilator if you use 
 
 Note that ngspice's own `.meas` reads an AC `v(out)` as its real part.
 
+ngspice leaves the `.meas` lines out when it writes a raw file, so rSVsim measures them after the run. It also prints
+the values of `.op`, `.tf`, `.pz`, `.sens` and `.noise` analyses.
+
+Circuits written for other simulators (one of each to try is in `examples/spice-compat`):
+
+```sh
+rsvsim spice chip.sp --compat hspice       # "formulas" in double quotes, HSPICE model libraries
+rsvsim spice amp.net --compat ltspice      # LTspice netlist: .tran times without a step, if(), its diodes
+rsvsim spice psu.cir --compat pspice
+```
+
+`--compat` sets ngspice's `ngbehavior` (which one in a `.spiceinit` file overrides) and changes what ngspice does not
+read in a copy of the circuit, line by line, and shows each change. Files that the circuit includes are not changed.
+What has no counterpart is named when ngspice stops at it: sweeps (`.step`; use `rsvsim sweep`) and series resistance
+in a capacitor (`Rser=`). Encrypted models and Spectre circuits do not run.
+
+Without `.save` lines ngspice saves every node. `--save "v(out)" --save "i(v1)"` saves only these, and the signals of
+the `.meas` lines and of `--plot`.
+
 ### Waveform window
 
 The window has a menu bar: File (Open…, Compare with…, Load log…, Save/Load session, Save

@@ -334,12 +334,24 @@ Runs ngspice in batch mode and can plot the result or open it in a window.
 ngspice comes from `tools.ngspice` in .rsvsimrc, else from PATH. To use the
 ngspice in a Docker image instead, set `docker.image` to an image that has it
 and add --backend docker, or set `spice.backend` to docker. `docker.pdk` is the
-folder with your PDKs, if the circuit uses one.",
+folder with your PDKs, if the circuit uses one.
+
+After the run the circuit's .meas lines are measured, and the values of .op,
+.tf, .pz, .sens and .noise analyses are printed.
+
+--compat reads a circuit written for HSPICE, LTspice or PSpice. It sets
+ngspice's own mode for that (`ngbehavior`) and changes in a copy what ngspice
+does not read: HSPICE formulas in \"double quotes\" and LTspice's .tran times.
+Files that the circuit includes are not changed. Spectre circuits do not run.
+
+--save keeps the raw file of a large circuit small.",
         examples: &[
             "rsvsim spice rc.cir",
             "rsvsim spice bp.cir --plot \"v(out)\" --plot \"vp(out)\" -o bode.png",
             "rsvsim spice rc.cir --vision",
             "rsvsim spice rc.cir --backend docker",
+            "rsvsim spice amp.net --compat ltspice",
+            "rsvsim spice chip.sp --compat hspice --save \"v(out)\" --save \"i(vdd)\"",
         ],
     },
     Page {

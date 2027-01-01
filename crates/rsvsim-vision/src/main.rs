@@ -21,6 +21,7 @@ mod meters;
 mod model;
 mod native_menu;
 mod overview;
+mod reduced;
 mod settings;
 mod spectrum;
 mod sweepcalc;

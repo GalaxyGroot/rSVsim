@@ -311,6 +311,44 @@ impl Changes {
         lo
     }
 
+    /// Whether one of the first `n` values is a real number, and whether all
+    /// of them are single bits.
+    pub(crate) fn kinds(&self, n: usize) -> (bool, bool) {
+        let n = n.min(self.len());
+        let odd = self.odd.iter().take_while(|o| o.0 < n).map(|o| &o.1);
+        let (mut real, mut one_bit) = (false, true);
+        let mut others = n;
+        for v in odd {
+            others -= 1;
+            real |= matches!(v, Val::Real(_));
+            one_bit &= matches!(v, Val::Bits(b) if b.len() == 1);
+        }
+        if others > 0 {
+            real |= matches!(self.cells, Cells::Real(_));
+            one_bit &= matches!(self.cells, Cells::Bits { width: 1, .. });
+        }
+        (real, one_bit)
+    }
+
+    /// The values, when all are numbers.
+    pub(crate) fn numbers(&self) -> Option<&Arc<Vec<f64>>> {
+        match &self.cells {
+            Cells::Real(v) if self.odd.is_empty() => Some(v),
+            _ => None,
+        }
+    }
+
+    /// Where all its columns are in memory: the same for copies only, as long
+    /// as one of them exists.
+    pub fn id(&self) -> [usize; 3] {
+        let times = match &self.times {
+            Times::Seconds(t) => Arc::as_ptr(t) as usize,
+            Times::Ticks(t, _) => Arc::as_ptr(t) as usize,
+            Times::Exact(t) => Arc::as_ptr(t) as usize,
+        };
+        [times, self.place(), Arc::as_ptr(&self.odd) as usize]
+    }
+
     /// Where the values are in memory: the same for copies of a signal,
     /// another one when the signal has changed.
     pub fn place(&self) -> usize {
@@ -558,6 +596,28 @@ mod tests {
         };
         assert_eq!((bytes.len(), c.odd.len()), (2000, 0));
         assert_eq!(c.place(), c.clone().place());
+    }
+
+    #[test]
+    fn kinds_are_those_of_the_first_values() {
+        let real = || Val::Real(1.5);
+        let all = [real(), bits("0"), bits("1"), bits("x"), bits("01")];
+        // every series of four
+        for k in 0..all.len().pow(4) {
+            let of = |i: u32| all[k / all.len().pow(i) % all.len()].clone();
+            let v: Vec<(Zs, Val)> =
+                (0..4).map(|i| (Zs::from(i), of(i))).collect();
+            let c: Changes = v.clone().into();
+            for n in [0, 1, 3, 4, 100] {
+                let first = || v.iter().take(n).map(|(_, v)| v);
+                let want = (
+                    first().any(|v| matches!(v, Val::Real(_))),
+                    first().all(|v| matches!(v, Val::Bits(b) if b.len() == 1)),
+                );
+                assert_eq!(c.kinds(n), want, "{v:?} {n}");
+            }
+        }
+        assert_eq!(Changes::default().kinds(100), (false, true));
     }
 
     #[test]

@@ -1082,3 +1082,206 @@ fn a_sweep_measures_every_run() {
         "{t}"
     );
 }
+
+/// Circuits of other simulators, results after a run, and `--save`, with the
+/// real ngspice.
+#[test]
+fn spice_runs_other_circuits_and_shows_results() {
+    let Ok(ngspice) = std::env::var("RSVSIM_TEST_NGSPICE") else {
+        eprintln!("skipped: RSVSIM_TEST_NGSPICE is not set");
+        return;
+    };
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    let home = p.join("home");
+    fs::create_dir(&home).unwrap();
+    let rc = p.join("rc");
+    fs::write(
+        &rc,
+        format!("version = 1\n[tools]\nngspice = '{ngspice}'\n"),
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_rsvsim"))
+            .args(args)
+            .current_dir(p)
+            .env("RSVSIM_RC", &rc)
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .output()
+            .unwrap()
+    };
+    let write = |name: &str, text: &str| fs::write(p.join(name), text).unwrap();
+
+    // HSPICE: formulas in double quotes, in the .meas line too
+    let inv = "* inverter\n.param vdd=1.8 wn=\"2*1u\"\nvdd vdd 0 vdd\n\
+        vin in 0 pulse(0 vdd 0 10p 10p 1n 2n)\nmn out in 0 0 n w=wn l=0.18u\n\
+        mp out in vdd vdd p w=\"2*wn\" l=0.18u\ncl out 0 \"10f*(1+1)\"\n\
+        .model n nmos level=1 vto=0.4 kp=200u\n.model p pmos level=1 vto=-0.4 kp=80u\n\
+        .tran 10p 4n\n\
+        .measure tran tphl trig v(in) val=\"vdd/2\" rise=1 targ v(out) val=\"vdd/2\" fall=1\n.end\n";
+    write("inv.sp", inv);
+    let o = run(&["spice", "inv.sp"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("--compat hspice"), "{}", stderr(&o));
+    let o = run(&["spice", "inv.sp", "--compat", "hspice"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stderr(&o).contains("w='2*wn'"), "{}", stderr(&o));
+    assert!(
+        stdout(&o).contains("tphl                = "),
+        "{}",
+        stdout(&o)
+    );
+    assert_eq!(fs::read_to_string(p.join("inv.sp")).unwrap(), inv);
+
+    // LTspice
+    let lt = "* x\nV1 in 0 SINE(0 1 1k)\nR1 in out 1k\nC1 out 0 100n\n\
+        B1 b 0 V=if(V(out)>0,V(out),0)\nR2 b 0 1Meg\n.tran 0 2m 0 1u\n.backanno\n.end\n";
+    write("lt.net", lt);
+    let o = run(&["spice", "lt.net"]);
+    assert!(stderr(&o).contains("--compat ltspice"), "{}", stderr(&o));
+    let o = run(&["spice", "lt.net", "--compat", "ltspice"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    // a mode in .spiceinit wins, which is told
+    fs::write(home.join(".spiceinit"), "set ngbehavior=hsa\n").unwrap();
+    let o = run(&["spice", "lt.net", "--compat", "ltspice"]);
+    assert!(stderr(&o).contains("take that line out"), "{}", stderr(&o));
+    fs::remove_file(home.join(".spiceinit")).unwrap();
+
+    write("s.scs", "simulator lang=spectre\nR1 (a 0) resistor r=1k\n");
+    let o = run(&["spice", "s.scs"]);
+    assert!(stderr(&o).contains("s.scs:1: this is a Spectre circuit"));
+
+    // values, measurements and saved signals
+    let rc =
+        "* rc\nv1 in 0 dc 1 ac 1 sin(0 1 1meg)\nr1 in out 1k\nc1 out 0 1n\n";
+    write(
+        "dc.cir",
+        &format!("{rc}.op\n.tf v(out) v1\n.pz in 0 out 0 vol pz\n.end\n"),
+    );
+    let o = run(&["spice", "dc.cir"]);
+    let text = stdout(&o);
+    for want in [
+        "v(out)                      = 1 V",
+        "pole(1)                     = -1 Mrad/s",
+        "v1#Input_impedance          = 1e20 Ω",
+        "output_impedance_at_V(out)  = 1 kΩ",
+    ] {
+        assert!(text.contains(want), "{want}\n{text}{}", stderr(&o));
+    }
+    write(
+        "tr.cir",
+        &format!(
+            "{rc}.tran 10n 3u\n.meas tran vmax MAX v(out)\n.four 1meg v(out)\n.end\n"
+        ),
+    );
+    let o = run(&[
+        "--json",
+        "spice",
+        "tr.cir",
+        "--save",
+        "i(v1)",
+        "--save",
+        "v(nosuch)",
+    ]);
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["measures"][0]["name"], "vmax", "{v}");
+    assert!(v["measures"][0]["value"].as_f64().unwrap() > 0.1, "{v}");
+    let notes = v["notes"].to_string();
+    assert!(
+        notes.contains("no `v(nosuch)`") && notes.contains(".four"),
+        "{notes}"
+    );
+    let raw = fs::read(p.join("tr.raw")).unwrap();
+    let head = String::from_utf8_lossy(&raw[..400]).into_owned();
+    assert!(!head.contains("v(in)") && head.contains("i(v1)"), "{head}");
+
+    // points that ngspice writes more than once
+    write(
+        "int.cir",
+        &format!("{rc}.options interp\n.tran 100n 3u\n.end\n"),
+    );
+    run(&["spice", "int.cir"]);
+    let o = run(&["plot", "--file", "int.raw", "v(out)", "-o", "i.svg"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+
+    // a sweep of an LTspice circuit; no copy is left
+    let o = run(&[
+        "sweep",
+        "lt.net",
+        "-p",
+        "r1=1k,2k",
+        "-m",
+        "m=ymax(v(out))",
+        "--compat",
+        "ltspice",
+    ]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let left = fs::read_dir(p).unwrap().flatten();
+    for f in left {
+        let name = f.file_name().to_string_lossy().into_owned();
+        assert!(!name.contains(".tmp"), "{name}");
+    }
+}
+
+/// The circuits of `examples/spice-compat`: ngspice needs `--compat` for each,
+/// and measures what their README says.
+#[test]
+fn spice_compat_examples_run() {
+    let Ok(ngspice) = std::env::var("RSVSIM_TEST_NGSPICE") else {
+        eprintln!("skipped: RSVSIM_TEST_NGSPICE is not set");
+        return;
+    };
+    let from = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/spice-compat");
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    let rc = p.join("rc");
+    fs::write(
+        &rc,
+        format!("version = 1\n[tools]\nngspice = '{ngspice}'\n"),
+    )
+    .unwrap();
+    for (name, files, want) in [
+        (
+            "hspice",
+            &["inverter.sp", "models.lib"][..],
+            &[("tphl", 18.4e-12), ("tplh", 20.3e-12)],
+        ),
+        (
+            "ltspice",
+            &["rectifier.net"],
+            &[("vpeak", 4.4), ("ripple", 0.77)],
+        ),
+        (
+            "pspice",
+            &["chopper.cir"],
+            &[("vout", 4.5), ("ripple", 31e-3)],
+        ),
+    ] {
+        for f in files {
+            fs::copy(from.join(name).join(f), p.join(f)).unwrap();
+        }
+        let run = |more: &[&str]| {
+            Command::new(env!("CARGO_BIN_EXE_rsvsim"))
+                .args(["--json", "spice", files[0]])
+                .args(more)
+                .current_dir(p)
+                .env("RSVSIM_RC", &rc)
+                .env("HOME", p)
+                .env("USERPROFILE", p)
+                .output()
+                .unwrap()
+        };
+        assert!(!run(&[]).status.success(), "{name} runs without --compat");
+        let o = run(&["--compat", name]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+        for (k, (measure, value)) in want.iter().enumerate() {
+            let m = &v["measures"][k];
+            assert_eq!(m["name"], *measure, "{v}");
+            let got = m["value"].as_f64().unwrap();
+            assert!((got / value - 1.0).abs() < 0.1, "{measure}: {got}");
+        }
+    }
+}

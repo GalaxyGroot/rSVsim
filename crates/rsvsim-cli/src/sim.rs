@@ -205,6 +205,7 @@ fn build_request(
             Vec::new()
         },
         jobs,
+        cache: rsvsim_toolchain::os::cache_dir(),
     }
 }
 
