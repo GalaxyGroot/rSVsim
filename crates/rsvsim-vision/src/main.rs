@@ -335,9 +335,15 @@ fn run() -> Result<(), String> {
     }
     if let Some(s) = &a.spectrum {
         app.spectrum.open(&app.m.full_name(s)?);
+        if a.screenshot.is_some() {
+            app.spectrum.run(&mut app.m);
+        }
     }
     if let Some(s) = &a.eye {
         app.eye.open(&app.m.full_name(s)?);
+        if a.screenshot.is_some() {
+            app.eye.run(&mut app.m);
+        }
     }
     if let [x, y @ ..] = a.xy.as_slice() {
         let y = y

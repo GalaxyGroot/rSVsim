@@ -656,12 +656,13 @@ fn time_tool(
                 }
             } else {
                 for (name, style) in resolve_specs(&m.expr_names(), &specs)? {
-                    m.load_missing(std::slice::from_ref(&name));
-                    let Some(sig) = m.sigs.get(&name) else {
-                        return Err(format!("can't read {name}"));
-                    };
-                    let v =
-                        lane_value(sig, t, plain(sig, style), m.unit(&name));
+                    let one = std::slice::from_ref(&name);
+                    let v = m.with_loaded(one, |m| {
+                        let sig = m.sigs.get(&name)?;
+                        let unit = m.unit(&name);
+                        Some(lane_value(sig, t, plain(sig, style), unit))
+                    });
+                    let v = v.ok_or_else(|| format!("can't read {name}"))?;
                     out.push(format!("{name} = {v}"));
                 }
             }

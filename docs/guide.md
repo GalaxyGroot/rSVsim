@@ -160,8 +160,9 @@ rsvsim calc amp.raw "thd(v(out), 1k)" "enob(v(out))"
 - ENOB is (SNDR - 1.76 dB) / 6.02 dB, for the signal as it is: use an input that fills the range.
 - A two's complement output: `--expr "s=signed(code)" s`.
 
-In the window: right-click a signal > Spectrum, or View > Spectrum panel. Drag in its plot to zoom,
-double-click to zoom out.
+In the window: right-click a signal > Spectrum, or View > Spectrum panel, then press **Run**. After a
+change of the settings press it again. **Reset** clears the result and frees its memory, and so does
+closing the panel. Drag in the plot to zoom, double-click to zoom out.
 
 ### Eye diagram and jitter
 
@@ -181,7 +182,8 @@ rsvsim calc pll.raw "pjitter(v(clk))" "ccjitter(v(clk))"
 - `Rise - fall` is how much later rising edges are than falling ones.
 - A simulation has only the jitter that is in the circuit and its sources, and errors of its step size.
 
-In the window: right-click a signal > Eye diagram and jitter, or View > Eye diagram panel.
+In the window: right-click a signal > Eye diagram and jitter, or View > Eye diagram panel, then press
+**Run**. **Reset** clears the result and frees its memory.
 
 ### Parameter sweeps
 
@@ -348,7 +350,7 @@ OS) and the icon colour (indigo, the default; teal; light). They are saved in `.
 On macOS the menus are in the menu bar at the top of the screen (with the usual application
 and Window menus; `RSVSIM_VISION_MENU=window` keeps them in the window); on Linux and Windows
 they are at the top of the window. Help and About open as windows of their own; the debug panel and the Analysis panel can too
-(Pop out on the panel, Dock or closing the window puts it back).
+(the small icon in the panel's corner; it, or closing the window, puts the panel back).
 
 `rsvsim vision [FILE] [--add SIGNAL]...` opens the `rsvsim-vision` window (it ships next to
 `rsvsim`) on a VCD, FST, CSV or ngspice raw file, by default the newest trace in the project:

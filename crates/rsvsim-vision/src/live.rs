@@ -13,7 +13,7 @@ use std::{
     thread,
 };
 
-use rsvsim_wave::{Sig, Val, Zs, history};
+use rsvsim_wave::{Changes, Sig, Val, Zs, history};
 use serde_json::Value;
 
 /// What the start-up header says about the console.
@@ -192,7 +192,7 @@ impl State {
             .iter()
             .map(|(n, _)| Sig {
                 name: n.clone(),
-                changes: Vec::new(),
+                changes: Changes::default(),
                 linear: false,
             })
             .collect();

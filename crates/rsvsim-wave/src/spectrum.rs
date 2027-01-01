@@ -1081,9 +1081,9 @@ mod tests {
             let code = format!("{code:0width$b}");
             data.push((t - US / 4, Val::Bits(code)));
         }
-        let sig = |name: &str, changes| Sig {
+        let sig = |name: &str, changes: Vec<(Zs, Val)>| Sig {
             name: name.into(),
-            changes,
+            changes: changes.into(),
             linear: false,
         };
         (sig("q", data), sig("clk", clock))

@@ -298,7 +298,8 @@ fn ngspice_plays_exported_sources_back() {
         changes: vec![
             (0, Val::Bits("01".into())),
             (5 * us, Val::Bits("10".into())),
-        ],
+        ]
+        .into(),
         linear: false,
     };
     let (text, notes) =

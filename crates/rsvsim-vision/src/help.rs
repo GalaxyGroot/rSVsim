@@ -204,6 +204,10 @@ pub const SPECTRUM: Section = Section {
             "Its tone, harmonics and noise: THD, SNR, SNDR, SFDR and effective bits (ENOB)",
         ),
         (
+            "Run  /  Reset",
+            "Calculate with these settings  /  clear the result and free its memory. Nothing is calculated before Run",
+        ),
+        (
             "Tone",
             "The frequency of the input. With it only whole periods are used, so a few are enough; empty: the largest line",
         ),
@@ -232,6 +236,10 @@ pub const EYE: Section = Section {
         (
             "Right-click a signal > Eye diagram and jitter",
             "All bits over each other; the opening's height and width, Q factor, and the jitter of the edges",
+        ),
+        (
+            "Run  /  Reset",
+            "Calculate with these settings  /  clear the result and free its memory. Nothing is calculated before Run",
         ),
         (
             "Bit rate",

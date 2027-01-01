@@ -56,6 +56,11 @@ impl VersusPanel {
         self.y = y.to_vec();
     }
 
+    /// Free the memory of the curves; the choice stays.
+    pub fn release(&mut self) {
+        self.made = None;
+    }
+
     /// Calculate again if something it depends on has changed.
     fn make(&mut self, m: &mut Model) -> Result<&[Points], String> {
         if self.x.is_empty() || self.y.is_empty() {
@@ -63,6 +68,7 @@ impl VersusPanel {
         }
         let mut names = self.y.clone();
         names.push(self.x.clone());
+        m.hold(&names);
         m.load_missing(&names);
         let sigs = self.sigs(m)?;
         let key = Key {

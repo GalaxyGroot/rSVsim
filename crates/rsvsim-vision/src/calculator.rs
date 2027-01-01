@@ -274,14 +274,7 @@ impl Calculator {
             ui.with_layout(
                 egui::Layout::right_to_left(egui::Align::Center),
                 |ui| {
-                    let (text, tip) = if self.popped {
-                        ("Dock", "Put the panel back into the main window")
-                    } else {
-                        ("Pop out", "Move the panel into a window of its own")
-                    };
-                    if ui.small_button(text).on_hover_text(tip).clicked() {
-                        self.popped = !self.popped;
-                    }
+                    crate::window::pop_button(ui, &mut self.popped);
                 },
             );
         });

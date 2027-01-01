@@ -6,7 +6,9 @@
 
 use std::{
     collections::HashMap,
+    ops::{Deref, DerefMut},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use wellen::{SignalRef, SignalValue, TimescaleUnit, simple::Waveform};
@@ -128,11 +130,59 @@ impl Val {
     }
 }
 
+/// A signal's values in time order. Copies share the data, so a signal that
+/// is shown takes no more memory than the file it comes from; writing to one
+/// copies the data first if others use it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Changes(Arc<Vec<(Zs, Val)>>);
+
+impl Changes {
+    /// Whether both are the same data in memory.
+    pub fn shares(&self, other: &Changes) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Deref for Changes {
+    type Target = Vec<(Zs, Val)>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for Changes {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl From<Vec<(Zs, Val)>> for Changes {
+    fn from(v: Vec<(Zs, Val)>) -> Self {
+        Changes(Arc::new(v))
+    }
+}
+
+impl FromIterator<(Zs, Val)> for Changes {
+    fn from_iter<I: IntoIterator<Item = (Zs, Val)>>(it: I) -> Self {
+        it.into_iter().collect::<Vec<_>>().into()
+    }
+}
+
+impl<'a> IntoIterator for &'a Changes {
+    type Item = &'a (Zs, Val);
+    type IntoIter = std::slice::Iter<'a, (Zs, Val)>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
 /// A signal's name, width and every change, in time order.
 #[derive(Clone, Debug, Default)]
 pub struct Sig {
     pub name: String,
-    pub changes: Vec<(Zs, Val)>,
+    pub changes: Changes,
     /// Samples of a continuous quantity (CSV columns): plots join them with
     /// straight lines instead of steps.
     pub linear: bool,
@@ -282,7 +332,8 @@ impl Trace {
         ids.dedup();
         self.wave.load_signals_multi_threaded(&ids);
         let times = self.wave.time_table();
-        refs.into_iter()
+        let sigs = refs
+            .into_iter()
             .map(|(name, r)| {
                 let changes = self
                     .wave
@@ -303,7 +354,10 @@ impl Trace {
                     linear: false,
                 }
             })
-            .collect()
+            .collect();
+        // they are ours now; the reader would keep its own copy
+        self.wave.unload_signals(&ids);
+        sigs
     }
 }
 

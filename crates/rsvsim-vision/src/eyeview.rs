@@ -9,7 +9,11 @@ use rsvsim_wave::{
     xy::{nice_ticks, si, si6},
 };
 
-use crate::{model::Model, spectrum::Range, theme::p};
+use crate::{
+    model::Model,
+    spectrum::{Press, Range, run_bar},
+    theme::p,
+};
 
 /// What an eye was made of.
 #[derive(Clone, PartialEq)]
@@ -18,8 +22,6 @@ struct Key {
     clock: String,
     options: Options,
     range: (Zs, Zs),
-    /// Samples and end of the signal: a run can go on.
-    data: (usize, Zs),
 }
 
 pub struct EyePanel {
@@ -31,7 +33,10 @@ pub struct EyePanel {
     pub clock: String,
     pub level: String,
     pub range: Range,
-    made: Option<(Key, Result<Eye, String>)>,
+    /// The result of the last Run.
+    made: Option<(Key, Eye)>,
+    /// Why the last Run gave none.
+    error: Option<String>,
     msg: Result<String, String>,
 }
 
@@ -46,58 +51,70 @@ impl EyePanel {
             level: String::new(),
             range: Range::All,
             made: None,
+            error: None,
             msg: Ok(String::new()),
         }
     }
 
-    /// Show the eye of a signal.
+    /// Choose a signal; Run calculates.
     pub fn open(&mut self, signal: &str) {
+        self.reset();
         self.show = true;
-        self.msg = Ok(String::new());
         self.signal = signal.into();
     }
 
-    /// Calculate again if something it depends on has changed.
-    fn make(&mut self, m: &mut Model) -> Result<&Eye, String> {
+    /// Forget the result and free its memory; the settings stay.
+    pub fn reset(&mut self) {
+        self.made = None;
+        self.error = None;
+        self.msg = Ok(String::new());
+    }
+
+    fn key(&self, m: &Model) -> Result<Key, String> {
         if self.signal.is_empty() {
             return Err("choose a signal".into());
         }
-        let options = Options::parse(&self.rate, &self.level)?;
-        let clock = match self.clock.trim() {
-            "" => String::new(),
-            c => m.full_name(c)?,
-        };
-        m.load_missing(&[self.signal.clone(), clock.clone()]);
-        let sig = m
-            .sigs
-            .get(&self.signal)
-            .ok_or_else(|| format!("no signal {}", self.signal))?;
-        let key = Key {
+        Ok(Key {
             signal: self.signal.clone(),
-            clock,
-            options,
+            clock: match self.clock.trim() {
+                "" => String::new(),
+                c => m.full_name(c)?,
+            },
+            options: Options::parse(&self.rate, &self.level)?,
             range: self.range.times(m),
-            data: (sig.changes.len(), m.end),
-        };
-        if self.made.as_ref().is_none_or(|(k, _)| *k != key) {
-            let clock = m.sigs.get(&key.clock);
-            let e = eye::of_signal(sig, clock, key.range, &key.options);
-            self.made = Some((key, e));
-        }
-        match &self.made {
-            Some((_, Ok(e))) => Ok(e),
-            Some((_, Err(e))) => Err(e.clone()),
-            None => Err(String::new()),
+        })
+    }
+
+    /// Calculate, in place of the last result.
+    pub fn run(&mut self, m: &mut Model) {
+        self.reset();
+        let made = self.key(m).and_then(|key| {
+            let names = [key.signal.clone(), key.clock.clone()];
+            let e = m.with_loaded(&names, |m| {
+                let sig = m
+                    .sigs
+                    .get(&key.signal)
+                    .ok_or_else(|| format!("no signal {}", key.signal))?;
+                let clock = m.sigs.get(&key.clock);
+                eye::of_signal(sig, clock, key.range, &key.options)
+            })?;
+            Ok((key, e))
+        });
+        match made {
+            Ok(made) => self.made = Some(made),
+            Err(e) => self.error = Some(e),
         }
     }
 
-    /// The readings as text, for an MCP client.
+    /// Run, and the readings as text, for an MCP client.
     pub fn text(&mut self, m: &mut Model) -> Result<String, String> {
-        let unit = m.unit(&self.signal).to_string();
-        let name = self.signal.clone();
-        let rows = self.make(m)?.rows(&unit);
+        self.run(m);
+        let Some((key, e)) = &self.made else {
+            return Err(self.error.clone().unwrap_or_default());
+        };
+        let rows = e.rows(m.unit(&key.signal));
         let rows = rows.iter().map(|(a, b)| format!("\n{a}: {b}"));
-        Ok(format!("{name}:{}", rows.collect::<String>()))
+        Ok(format!("{}:{}", key.signal, rows.collect::<String>()))
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, m: &mut Model) {
@@ -108,17 +125,20 @@ impl EyePanel {
             self.signal.clone_from(&l.name);
         }
         self.settings(ui, m);
+        let stale = self
+            .made
+            .as_ref()
+            .map(|(k, _)| self.key(m).ok().as_ref() != Some(k));
+        match run_bar(ui, stale, &self.error) {
+            Some(Press::Run) => self.run(m),
+            Some(Press::Reset) => self.reset(),
+            None => {}
+        }
         ui.separator();
-        let unit = m.unit(&self.signal).to_string();
         // taken out while it is drawn
-        let made = match self.make(m) {
-            Ok(_) => self.made.take(),
-            Err(e) => {
-                ui.label(RichText::new(e).color(p().diff));
-                return;
-            }
-        };
-        if let Some((_, Ok(e))) = &made {
+        let made = self.made.take();
+        if let Some((key, e)) = &made {
+            let unit = m.unit(&key.signal).to_string();
             let height = if self.popped {
                 (ui.available_height() - 420.0).max(200.0)
             } else {
@@ -130,7 +150,7 @@ impl EyePanel {
                 .show(ui, |ui| {
                     plot(ui, e, &unit, height);
                     histogram(ui, e);
-                    self.save_button(ui, e, m, &unit);
+                    self.save_button(ui, e, m, &key.signal, &unit);
                     readings(ui, e, &unit);
                 });
         }
@@ -188,6 +208,7 @@ impl EyePanel {
         ui: &mut egui::Ui,
         e: &Eye,
         m: &Model,
+        signal: &str,
         unit: &str,
     ) {
         ui.horizontal(|ui| {
@@ -198,7 +219,7 @@ impl EyePanel {
                 && let Some(path) =
                     crate::spectrum::ask(m.source.path(), "eye", &eye::FILES)
             {
-                self.msg = self.save(e, m, &path, unit);
+                self.msg = save(e, m, &path, signal, unit);
             }
             match &self.msg {
                 Ok(t) if !t.is_empty() => {
@@ -211,28 +232,27 @@ impl EyePanel {
             }
         });
     }
-
-    fn save(
-        &self,
-        e: &Eye,
-        m: &Model,
-        path: &std::path::Path,
-        unit: &str,
-    ) -> Result<String, String> {
-        if path == m.source.path() {
-            return Err("that is the open file: choose another name".into());
-        }
-        let ext = path
-            .extension()
-            .map(|e| e.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let bytes = e.encode(&self.signal, unit, &ext)?;
-        std::fs::write(path, bytes)
-            .map_err(|e| format!("can't write {}: {e}", path.display()))?;
-        Ok(format!("saved {}", path.display()))
-    }
 }
 
+fn save(
+    e: &Eye,
+    m: &Model,
+    path: &std::path::Path,
+    signal: &str,
+    unit: &str,
+) -> Result<String, String> {
+    if path == m.source.path() {
+        return Err("that is the open file: choose another name".into());
+    }
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let bytes = e.encode(signal, unit, &ext)?;
+    std::fs::write(path, bytes)
+        .map_err(|e| format!("can't write {}: {e}", path.display()))?;
+    Ok(format!("saved {}", path.display()))
+}
 /// Room for a plot, and the part inside its axes.
 fn frame(
     ui: &mut egui::Ui,
@@ -418,7 +438,7 @@ mod tests {
             path: "a.raw".into(),
             sigs: vec![Sig {
                 name: "v(d)".into(),
-                changes,
+                changes: changes.into(),
                 linear: true,
             }],
             about: None,
@@ -458,8 +478,14 @@ mod tests {
         e.popped = true;
         frame(&mut e, vec![]);
         for (rate, clock) in [("x", ""), ("", "gone"), ("1ns", "v(d)")] {
+            // the last result stays until Run is pressed
             (e.rate, e.clock) = (rate.into(), clock.into());
             frame(&mut e, vec![]);
+            assert!(e.made.is_some());
         }
+        (e.rate, e.clock) = ("x".into(), String::new());
+        assert!(e.text(&mut m).is_err() && e.made.is_none());
+        e.reset();
+        assert!(e.error.is_none());
     }
 }

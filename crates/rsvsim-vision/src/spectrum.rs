@@ -56,8 +56,6 @@ struct Key {
     clock: String,
     options: Options,
     range: (Zs, Zs),
-    /// Samples and end of the signal: a run can go on.
-    data: (usize, Zs),
 }
 
 pub struct SpectrumPanel {
@@ -79,7 +77,10 @@ pub struct SpectrumPanel {
     /// interest.
     zoom: Option<(f64, f64)>,
     drag: Option<f64>,
-    made: Option<(Key, Result<Spectrum, String>)>,
+    /// The result of the last Run.
+    made: Option<(Key, Spectrum)>,
+    /// Why the last Run gave none.
+    error: Option<String>,
     msg: Result<String, String>,
 }
 
@@ -100,6 +101,7 @@ impl Default for SpectrumPanel {
             zoom: None,
             drag: None,
             made: None,
+            error: None,
             msg: Ok(String::new()),
         }
     }
@@ -151,11 +153,11 @@ impl SpectrumPanel {
         }
     }
 
-    /// Show the spectrum of a signal.
+    /// Choose a signal; Run calculates.
     pub fn open(&mut self, signal: &str) {
+        self.reset();
         self.show = true;
         self.zoom = None;
-        self.msg = Ok(String::new());
         self.signal = signal.into();
     }
 
@@ -166,48 +168,60 @@ impl SpectrumPanel {
         })
     }
 
-    /// Calculate again if something it depends on has changed.
-    fn make(&mut self, m: &mut Model) -> Result<&Spectrum, String> {
+    /// Forget the result and free its memory; the settings stay.
+    pub fn reset(&mut self) {
+        self.made = None;
+        self.error = None;
+        self.msg = Ok(String::new());
+    }
+
+    fn key(&self, m: &Model) -> Result<Key, String> {
         if self.signal.is_empty() {
             return Err("choose a signal".into());
         }
-        let options = self.options()?;
-        let clock = match self.clock.trim() {
-            "" => String::new(),
-            c => m.full_name(c)?,
-        };
-        m.load_missing(&[self.signal.clone(), clock.clone()]);
-        let sig = m
-            .sigs
-            .get(&self.signal)
-            .ok_or_else(|| format!("no signal {}", self.signal))?;
-        let key = Key {
+        Ok(Key {
             signal: self.signal.clone(),
-            clock,
-            options,
+            clock: match self.clock.trim() {
+                "" => String::new(),
+                c => m.full_name(c)?,
+            },
+            options: self.options()?,
             range: self.range.times(m),
-            data: (sig.changes.len(), m.end),
-        };
-        if self.made.as_ref().is_none_or(|(k, _)| *k != key) {
-            let s = match m.sigs.get(&key.clock) {
-                Some(c) => spectrum::sample(sig, c, key.range)
-                    .and_then(|x| spectrum::of_samples(x, &key.options)),
-                None => spectrum::of_signal(sig, key.range, &key.options),
-            };
-            self.made = Some((key, s));
-        }
-        match &self.made {
-            Some((_, Ok(s))) => Ok(s),
-            Some((_, Err(e))) => Err(e.clone()),
-            None => Err(String::new()),
+        })
+    }
+
+    /// Calculate, in place of the last result.
+    pub fn run(&mut self, m: &mut Model) {
+        self.reset();
+        let made = self.key(m).and_then(|key| {
+            let names = [key.signal.clone(), key.clock.clone()];
+            let s = m.with_loaded(&names, |m| {
+                let sig = m
+                    .sigs
+                    .get(&key.signal)
+                    .ok_or_else(|| format!("no signal {}", key.signal))?;
+                match m.sigs.get(&key.clock) {
+                    Some(c) => spectrum::sample(sig, c, key.range)
+                        .and_then(|x| spectrum::of_samples(x, &key.options)),
+                    None => spectrum::of_signal(sig, key.range, &key.options),
+                }
+            })?;
+            Ok((key, s))
+        });
+        match made {
+            Ok(made) => self.made = Some(made),
+            Err(e) => self.error = Some(e),
         }
     }
 
-    /// The readings as text, for an MCP client.
+    /// Run, and the readings as text, for an MCP client.
     pub fn text(&mut self, m: &mut Model) -> Result<String, String> {
-        let unit = m.unit(&self.signal).to_string();
-        let name = self.signal.clone();
-        let s = self.make(m)?;
+        self.run(m);
+        let Some((key, s)) = &self.made else {
+            return Err(self.error.clone().unwrap_or_default());
+        };
+        let name = &key.signal;
+        let unit = m.unit(name).to_string();
         let r = s.reading.as_ref().map_err(Clone::clone)?;
         let mut out = format!("{name}: {}", s.about());
         out.push_str(&format!("\nDC: {}", si6(s.dc, &unit)));
@@ -234,17 +248,20 @@ impl SpectrumPanel {
             self.signal.clone_from(&l.name);
         }
         self.settings(ui, m);
+        let stale = self
+            .made
+            .as_ref()
+            .map(|(k, _)| self.key(m).ok().as_ref() != Some(k));
+        match run_bar(ui, stale, &self.error) {
+            Some(Press::Run) => self.run(m),
+            Some(Press::Reset) => self.reset(),
+            None => {}
+        }
         ui.separator();
-        let unit = m.unit(&self.signal).to_string();
         // the spectrum is taken out while it is drawn
-        let s = match self.make(m) {
-            Ok(_) => self.made.take(),
-            Err(e) => {
-                ui.label(RichText::new(e).color(p().diff));
-                return;
-            }
-        };
-        if let Some((key, Ok(s))) = &s {
+        let made = self.made.take();
+        if let Some((key, s)) = &made {
+            let unit = m.unit(&key.signal).to_string();
             self.look(ui, s, key, m);
             let height = if self.popped {
                 (ui.available_height() - 230.0).max(160.0)
@@ -257,7 +274,7 @@ impl SpectrumPanel {
                 .auto_shrink([false, true])
                 .show(ui, |ui| readings(ui, s, &unit));
         }
-        self.made = s;
+        self.made = made;
     }
 
     fn settings(&mut self, ui: &mut egui::Ui, m: &Model) {
@@ -590,17 +607,54 @@ pub fn heading(ui: &mut egui::Ui, title: &str, popped: &mut bool) {
         ui.strong(title);
         let right = egui::Layout::right_to_left(egui::Align::Center);
         ui.with_layout(right, |ui| {
-            let (text, tip) = if *popped {
-                ("Dock", "Put the panel back into the main window")
-            } else {
-                ("Pop out", "Move the panel into a window of its own")
-            };
-            if ui.small_button(text).on_hover_text(tip).clicked() {
-                *popped = !*popped;
-            }
+            crate::window::pop_button(ui, popped);
         });
     });
     ui.separator();
+}
+
+/// What was pressed in the row of `run_bar`.
+pub enum Press {
+    Run,
+    Reset,
+}
+
+/// The Run and Reset buttons of a panel: nothing is calculated without Run,
+/// so that a long recording takes time and memory only when it is asked for.
+/// `stale`: whether the result is of other settings; none: no result.
+pub fn run_bar(
+    ui: &mut egui::Ui,
+    stale: Option<bool>,
+    error: &Option<String>,
+) -> Option<Press> {
+    let mut press = None;
+    ui.horizontal(|ui| {
+        if ui
+            .button("Run")
+            .on_hover_text("Calculate with these settings")
+            .clicked()
+        {
+            press = Some(Press::Run);
+        }
+        let any = stale.is_some() || error.is_some();
+        if ui
+            .add_enabled(any, egui::Button::new("Reset"))
+            .on_hover_text("Clear the result and free its memory")
+            .clicked()
+        {
+            press = Some(Press::Reset);
+        }
+        let (text, color) = match (error, stale) {
+            (Some(e), _) => (e.as_str(), p().diff),
+            (None, None) => ("press Run to calculate", p().dim),
+            (None, Some(true)) => {
+                ("settings changed: press Run again", p().diff)
+            }
+            (None, Some(false)) => return,
+        };
+        ui.add(egui::Label::new(RichText::new(text).color(color)).wrap());
+    });
+    press
 }
 
 /// Choose one of the shown signals.
@@ -708,10 +762,45 @@ mod tests {
     }
 
     #[test]
+    fn nothing_is_calculated_without_run() {
+        let mut m = model();
+        let mut s = SpectrumPanel::default();
+        s.open("v(out)");
+        let ctx = egui::Context::default();
+        let draw = |s: &mut SpectrumPanel, m: &mut Model| {
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| s.ui(ui, m));
+            });
+        };
+        draw(&mut s, &mut m);
+        assert!(s.made.is_none() && s.error.is_none());
+        s.run(&mut m);
+        assert!(s.made.is_some());
+        // other settings: the result stays as it was until the next Run
+        s.harmonics = 3;
+        draw(&mut s, &mut m);
+        assert_eq!(s.made.as_ref().unwrap().0.options.harmonics, 9);
+        s.run(&mut m);
+        assert_eq!(s.made.as_ref().unwrap().0.options.harmonics, 3);
+        s.band = "x".into();
+        s.run(&mut m);
+        assert!(s.made.is_none() && s.error.is_some());
+        s.reset();
+        assert!(s.made.is_none() && s.error.is_none());
+        assert_eq!(s.signal, "v(out)");
+        // a signal that is not shown is only borrowed
+        s.band.clear();
+        m.sigs.clear();
+        s.run(&mut m);
+        assert!(s.made.is_some() && m.sigs.is_empty());
+    }
+
+    #[test]
     fn the_plot_is_drawn_and_zoomed() {
         let mut m = model();
         let mut s = SpectrumPanel::default();
         s.open("v(out)");
+        s.run(&mut m);
         let ctx = egui::Context::default();
         let mut frame = |s: &mut SpectrumPanel, events| {
             let input = egui::RawInput {

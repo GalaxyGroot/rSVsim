@@ -464,7 +464,7 @@ impl Wave {
         }
         Sig {
             name: name.into(),
-            changes,
+            changes: changes.into(),
             linear: true,
         }
     }
@@ -504,7 +504,7 @@ pub fn derivative(sig: &Sig, name: &str) -> Result<Sig, String> {
     }
     Ok(Sig {
         name: name.into(),
-        changes,
+        changes: changes.into(),
         linear: true,
     })
 }

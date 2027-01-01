@@ -1086,7 +1086,7 @@ mod tests {
     fn a_zoomed_curve_keeps_its_slope() {
         let s = Sig {
             name: "v(a)".into(),
-            changes: vec![(0, Val::Real(0.0)), (100, Val::Real(10.0))],
+            changes: vec![(0, Val::Real(0.0)), (100, Val::Real(10.0))].into(),
             linear: true,
         };
         // between two samples

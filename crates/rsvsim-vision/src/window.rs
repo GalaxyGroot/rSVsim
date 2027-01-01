@@ -372,6 +372,61 @@ pub fn close_button(ui: &egui::Ui, id: egui::Id, window: egui::Rect) -> bool {
     resp.clicked()
 }
 
+/// The small button that moves a panel into a window of its own, or back:
+/// a window with an arrow out of it, or into it.
+pub fn pop_button(ui: &mut egui::Ui, popped: &mut bool) {
+    let (name, tip) = if *popped {
+        ("Dock", "Dock: put the panel back into the main window")
+    } else {
+        (
+            "Pop out",
+            "Pop out: move the panel into a window of its own",
+        )
+    };
+    let (r, resp) =
+        ui.allocate_exact_size(egui::Vec2::splat(18.0), egui::Sense::click());
+    // screen readers need the word
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name)
+    });
+    let c = crate::theme::p();
+    if resp.hovered() || resp.has_focus() {
+        ui.painter()
+            .rect_filled(r, egui::CornerRadius::same(3), c.selected);
+    }
+    let at = |x: f32, y: f32| r.min + egui::vec2(x, y);
+    let pen = egui::Stroke::new(1.3_f32, c.text);
+    // the window, open at the corner where the arrow is
+    ui.painter().add(egui::Shape::line(
+        vec![
+            at(8.0, 4.5),
+            at(3.5, 4.5),
+            at(3.5, 14.5),
+            at(13.5, 14.5),
+            at(13.5, 10.0),
+        ],
+        pen,
+    ));
+    let (tip_at, tail) = if *popped {
+        (at(8.0, 10.0), at(15.0, 3.0))
+    } else {
+        (at(15.0, 3.0), at(8.0, 10.0))
+    };
+    let back = 4.5 * (tail.x - tip_at.x).signum();
+    ui.painter().line_segment([tail, tip_at], pen);
+    ui.painter().add(egui::Shape::line(
+        vec![
+            tip_at + egui::vec2(back, 0.0),
+            tip_at,
+            tip_at - egui::vec2(0.0, back),
+        ],
+        pen,
+    ));
+    if resp.on_hover_text(tip).clicked() {
+        *popped = !*popped;
+    }
+}
+
 /// What the mouse does at the lower edge of a row.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Edge {

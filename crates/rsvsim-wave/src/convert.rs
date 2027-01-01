@@ -20,7 +20,7 @@ fn made(name: &str, mut changes: Changes) -> Sig {
     changes.dedup_by(|b, a| a.1 == b.1);
     Sig {
         name: name.into(),
-        changes,
+        changes: changes.into(),
         linear: false,
     }
 }

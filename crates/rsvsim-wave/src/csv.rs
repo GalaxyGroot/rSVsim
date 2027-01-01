@@ -9,7 +9,7 @@
 
 use std::path::Path;
 
-use crate::{Sig, Val, Zs};
+use crate::{Changes, Sig, Val, Zs};
 
 const UNITS: [(&str, u32); 6] = [
     ("s", 21),
@@ -112,7 +112,7 @@ pub fn parse(text: &str, default_unit: Zs) -> Result<Vec<Sig>, String> {
         .iter()
         .map(|n| Sig {
             name: n.clone(),
-            changes: Vec::new(),
+            changes: Changes::default(),
             linear: true,
         })
         .collect();

@@ -470,6 +470,9 @@ impl App {
         m.csv_unit = self.m.csv_unit;
         let problems = m.apply(&s);
         self.m = m;
+        // of the old data
+        self.spectrum.reset();
+        self.eye.reset();
         (self.ui.tol, self.ui.time_tol) = self.m.tol_text.clone();
         self.drag = None;
         self.menu_at = None;
@@ -1022,14 +1025,7 @@ impl App {
             ui.with_layout(
                 egui::Layout::right_to_left(egui::Align::Center),
                 |ui| {
-                    let (text, tip) = if self.analysis_popped {
-                        ("Dock", "Put the panel back into the main window")
-                    } else {
-                        ("Pop out", "Move the panel into a window of its own")
-                    };
-                    if ui.small_button(text).on_hover_text(tip).clicked() {
-                        self.analysis_popped = !self.analysis_popped;
-                    }
+                    crate::window::pop_button(ui, &mut self.analysis_popped);
                 },
             );
         });
@@ -4021,6 +4017,17 @@ impl Page for App {
                     self.calc.ui(ui, &mut self.m);
                 });
         }
+        // a closed panel keeps no result
+        if !self.spectrum.show {
+            self.spectrum.reset();
+        }
+        if !self.eye.show {
+            self.eye.reset();
+        }
+        if !self.versus.show {
+            self.versus.release();
+            self.m.hold(&[]);
+        }
         if self.spectrum.show && self.spectrum.popped {
             let mut open = true;
             crate::window::host(
@@ -4720,7 +4727,8 @@ mod tests {
             changes: vec![
                 (0, Val::Bits("0".into())),
                 (5 * NS, Val::Bits("1".into())),
-            ],
+            ]
+            .into(),
             linear: false,
         });
         a.m = Model::new(Source::Samples {

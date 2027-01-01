@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.16
+
+- `rsvsim vision`: the Spectrum and Eye panels calculate when **Run** is pressed, not by themselves, and **Reset**
+  clears the result. A closed panel keeps nothing in memory.
+- An icon in place of the words Pop out and Dock on the panels.
+- `rsvsim vision` uses less memory: a signal of a raw or CSV file that is shown is no longer copied, and a signal that
+  nothing uses any more is freed.
+
 ## 0.1.15
 
 - `rsvsim vision`: measure on the waves. **Measure** in the toolbar (`M`) shows rise and fall time, slew rate, pulse

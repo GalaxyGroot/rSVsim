@@ -6,7 +6,7 @@
 
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -465,6 +465,8 @@ pub struct Model {
     pub view: View,
     pub lanes: Vec<LaneCfg>,
     pub sigs: HashMap<String, Sig>,
+    /// Signals the X-Y panel draws ([`Model::hold`]).
+    held: Vec<String>,
     // `view`, the cursors, `plots` and `history` are those of the framed
     // window (while drawing: of that window); `looks` has the others'
     pub cursor_a: Option<Zs>,
@@ -518,6 +520,7 @@ impl Model {
             view,
             lanes: Vec::new(),
             sigs: HashMap::new(),
+            held: Vec::new(),
             cursor_a: None,
             cursor_b: None,
             history: History::new(View::fit(1)),
@@ -735,6 +738,48 @@ impl Model {
         self.meters
             .retain(|m| shown(&m.signal) && m.other.as_ref().is_none_or(shown));
         self.levels.retain(|l| shown(&l.signal));
+        self.free_unused();
+    }
+
+    /// Free the signals that no lane shows, no shown formula reads and the
+    /// X-Y panel doesn't draw. They load again when they are needed.
+    pub fn free_unused(&mut self) {
+        let mut names = self.names.clone();
+        names.extend(
+            self.sigs
+                .keys()
+                .filter(|n| !self.names.contains(n))
+                .cloned(),
+        );
+        let mut used: HashSet<String> = self.held.iter().cloned().collect();
+        for l in &self.lanes {
+            if let Some(text) = &l.expr {
+                let others: Vec<String> =
+                    names.iter().filter(|n| **n != l.name).cloned().collect();
+                if let Ok(d) = Derived::parse(&l.name, text, &others) {
+                    used.extend(d.inputs().iter().cloned());
+                }
+            }
+            used.insert(l.name.clone());
+        }
+        self.sigs.retain(|n, _| used.contains(n));
+        self.shapes.borrow_mut().retain(|n, _| used.contains(n));
+        self.stats.borrow_mut().retain(|n, _| used.contains(n));
+        if let Some(c) = &mut self.compare {
+            let shown = |n: &String| self.lanes.iter().any(|l| l.name == *n);
+            c.sigs.retain(|n, _| shown(n));
+            c.diffs.retain(|n, _| shown(n));
+            c.worst.retain(|n, _| shown(n));
+        }
+    }
+
+    /// Keep these signals loaded for the X-Y panel, whether or not they are
+    /// shown, in place of those it had before.
+    pub fn hold(&mut self, names: &[String]) {
+        if self.held != names {
+            self.held = names.to_vec();
+            self.free_unused();
+        }
     }
 
     /// The view of the whole run.
@@ -772,6 +817,26 @@ impl Model {
         }
     }
 
+    /// Do something with signals that need not be shown. Those that had to be
+    /// loaded for it are not kept.
+    pub fn with_loaded<T>(
+        &mut self,
+        names: &[String],
+        work: impl FnOnce(&Model) -> T,
+    ) -> T {
+        let extra: Vec<String> = names
+            .iter()
+            .filter(|n| !self.sigs.contains_key(*n))
+            .cloned()
+            .collect();
+        self.load_missing(&extra);
+        let out = work(self);
+        for n in &extra {
+            self.sigs.remove(n);
+        }
+        out
+    }
+
     /// Add (or redefine) a derived lane `name = text`.
     pub fn add_expr(&mut self, name: &str, text: &str) -> Result<(), String> {
         self.add_expr_in(name, text, None)
@@ -793,8 +858,9 @@ impl Model {
         ans: Option<Num>,
     ) -> Result<Answer, String> {
         let d = self.formula(text, ans)?;
-        self.load_missing(d.inputs());
-        d.answer(&|n| self.sigs.get(n), range.unwrap_or((0, self.end)))
+        self.with_loaded(d.inputs(), |m| {
+            d.answer(&|n| m.sigs.get(n), range.unwrap_or((0, m.end)))
+        })
     }
 
     fn formula(&self, text: &str, ans: Option<Num>) -> Result<Derived, String> {
@@ -812,6 +878,18 @@ impl Model {
 
     /// [`Model::add_expr`], its measurements between two times.
     pub fn add_expr_in(
+        &mut self,
+        name: &str,
+        text: &str,
+        range: Option<(Zs, Zs)>,
+    ) -> Result<(), String> {
+        let r = self.derive(name, text, range);
+        // what a failed or an earlier formula read
+        self.free_unused();
+        r
+    }
+
+    fn derive(
         &mut self,
         name: &str,
         text: &str,
@@ -877,8 +955,9 @@ impl Model {
         forward: bool,
     ) -> Result<Option<Zs>, String> {
         let d = Derived::parse("search", text, &self.expr_names())?;
-        self.load_missing(d.inputs());
-        let sig = d.compute(&|n| self.sigs.get(n), (0, self.end))?;
+        let sig = self.with_loaded(d.inputs(), |m| {
+            d.compute(&|n| m.sigs.get(n), (0, m.end))
+        })?;
         Ok(analysis::next_true(&sig, from, forward))
     }
 
@@ -1981,7 +2060,8 @@ mod tests {
                 (0, Val::Bits("x".into())),
                 (5, Val::Real(0.5)),
                 (9, Val::Real(0.7)),
-            ],
+            ]
+            .into(),
             linear: false,
         };
         assert_eq!(resolve_style(&s, Style::Auto), Style::Analog);
@@ -2105,6 +2185,62 @@ mod tests {
     fn vcd_model(dir: &Path) -> Model {
         let p = trace(dir, "a.vcd", VCD_A);
         Model::new(Source::open(&p, NS).unwrap())
+    }
+
+    /// The signals in memory, sorted.
+    fn loaded(m: &Model) -> Vec<&str> {
+        let mut v: Vec<&str> = m.sigs.keys().map(String::as_str).collect();
+        v.sort_unstable();
+        v
+    }
+
+    #[test]
+    fn signals_that_nothing_uses_are_freed() {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = vcd_model(d.path());
+        m.add(&["tb.clk".into(), "tb.q".into()], None);
+        m.add_expr("q2", "q * 2").unwrap();
+        m.open_compare(&trace(d.path(), "b.vcd", VCD_A)).unwrap();
+        // the formula still reads q
+        m.remove(1);
+        assert_eq!(loaded(&m), ["q2", "tb.clk", "tb.q"]);
+        assert_eq!(m.compare.as_ref().unwrap().sigs.len(), 2);
+        m.remove(1);
+        assert_eq!(loaded(&m), ["tb.clk"]);
+        assert_eq!(m.compare.as_ref().unwrap().sigs.len(), 1);
+        // shown in a second window
+        m.add_window();
+        m.active = 1;
+        m.add(&["tb.clk".into()], None);
+        m.remove(0);
+        assert_eq!(loaded(&m), ["tb.clk"]);
+        // the X-Y panel
+        m.hold(&["tb.clk".into(), "tb.q".into()]);
+        m.load_missing(&["tb.q".into()]);
+        m.remove(0);
+        assert_eq!(loaded(&m), ["tb.clk", "tb.q"]);
+        m.hold(&[]);
+        assert!(loaded(&m).is_empty());
+        // questions and formulas that fail leave nothing behind
+        m.search("q == 2", 0, true).unwrap();
+        m.calculate("avg(q)", None, None).unwrap();
+        assert!(m.add_expr("w", "rise(q, clk, 3)").is_err());
+        assert!(loaded(&m).is_empty());
+        // and a freed signal comes back
+        m.add(&["tb.q".into()], None);
+        assert_eq!(m.value_text(0, 25 * NS), "2");
+    }
+
+    #[test]
+    fn shown_samples_are_not_copied() {
+        let d = tempfile::tempdir().unwrap();
+        let p = trace(d.path(), "a.csv", "time_ns,a\n0,1.5\n1,2.5\n");
+        let mut m = Model::new(Source::open(&p, NS).unwrap());
+        m.add(&["a".into()], None);
+        let Source::Samples { sigs, .. } = &m.source else {
+            panic!("a CSV has samples");
+        };
+        assert!(sigs[0].changes.shares(&m.sigs["a"].changes));
     }
 
     #[test]
@@ -2403,7 +2539,7 @@ mod tests {
         for name in ["a", "c"] {
             let sig = m.sigs.get_mut(name).unwrap();
             sig.linear = false;
-            sig.changes = vec![(0, Val::Bits("1".into()))];
+            sig.changes = vec![(0, Val::Bits("1".into()))].into();
         }
         m.plots = Plots::Analog;
         m.merge_all(true);

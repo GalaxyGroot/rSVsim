@@ -524,7 +524,7 @@ mod tests {
         assert_eq!(notes, ["tb.q[1:0]: x and z are written as low"]);
         let text = Sig {
             name: "s".into(),
-            changes: vec![(0, Val::Text("hi".into()))],
+            changes: vec![(0, Val::Text("hi".into()))].into(),
             linear: false,
         };
         assert!(pwl(&[text], (0, NS), l).is_err());

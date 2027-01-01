@@ -1214,7 +1214,7 @@ impl Scope<'_> {
         }
         Sig {
             name: name.to_string(),
-            changes,
+            changes: changes.into(),
             linear,
         }
     }
@@ -1516,7 +1516,7 @@ impl Scope<'_> {
                 (
                     Sig {
                         name: name.clone(),
-                        changes,
+                        changes: changes.into(),
                         linear,
                     },
                     unit,
