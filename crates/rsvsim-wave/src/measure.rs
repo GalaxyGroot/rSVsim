@@ -293,7 +293,7 @@ impl Wave {
     pub(crate) fn at(&self, t: f64) -> Option<f64> {
         let k = self.segs.partition_point(|s| s.t0 <= t).checked_sub(1)?;
         let s = self.segs[k];
-        (t <= s.t1).then(|| s.y0 + (s.y1 - s.y0) * (t - s.t0) / (s.t1 - s.t0))
+        (t <= s.t1).then_some(s.y0 + (s.y1 - s.y0) * (t - s.t0) / (s.t1 - s.t0))
     }
 
     /// The shape from `a` to `b`; none where a value is unknown.

@@ -34,7 +34,22 @@ pub(crate) use rsvsim_wave as wavedata;
 use clap::FromArgMatches;
 use cli::{Cli, Command, ConfigAction, WaveAction};
 
+/// Windows gives the main thread 1 MB of stack, less than a debug build needs to
+/// set up the commands; Linux and macOS give 8 MB. Use 8 MB everywhere.
+const STACK: usize = 8 << 20;
+
 fn main() -> ExitCode {
+    match std::thread::Builder::new().stack_size(STACK).spawn(start) {
+        // (a panic has printed its message; 101 is Rust's exit code for it)
+        Ok(t) => t.join().unwrap_or(ExitCode::from(101)),
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn start() -> ExitCode {
     let args = help::help_first(std::env::args_os().collect());
     let matches = help::command().get_matches_from(args);
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
